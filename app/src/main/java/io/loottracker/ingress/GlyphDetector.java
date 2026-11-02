@@ -48,8 +48,15 @@ public final class GlyphDetector {
         }
     }
 
-    /** 降采样目标宽度。 */
-    private static final int TARGET_WIDTH = 200;
+    /**
+     * 降采样目标宽度。
+     *
+     * <p>**必须固定**：符阵的圆点外径约 40 px（1264 宽屏），降到 1/4（≈316 宽）时点是 10 px、
+     * 环宽 2–3 px，连通域还能稳定分出来；再降一档到 1/6 就碎成噪声。
+     * 早前用「最大宽度 200 + 整除步长」，设备路径（先 1/4 采样）与离线路径（直接原图）
+     * 得到的总倍率不同（4× vs 6×），同一帧一个判 FOUND 一个判 no —— 现在统一成 316。</p>
+     */
+    private static final int TARGET_WIDTH = 316;
     /** 亮点阈值（0..255）。 */
     private static final int BRIGHT = 170;
     /** 行内点的最小/最大像素面积（降采样后）。 */
@@ -70,7 +77,8 @@ public final class GlyphDetector {
             r.detail = "输入不合法";
             return r;
         }
-        int stride = Math.max(1, width / TARGET_WIDTH);
+        // 步长用四舍五入而不是整除：1264/316≈4，整除会得到 3，倍率对不上
+        int stride = Math.max(1, Math.round(width / (float) TARGET_WIDTH));
         int w = width / stride;
         int h = height / stride;
         if (w < 40 || h < 40) {
@@ -237,36 +245,48 @@ public final class GlyphDetector {
             }
             rowY[k] = sum / rows.get(start + k).size();
         }
-        // 顶点与底点确定纵向比例；单点行（0/3/6）的 x 即中线
+        // 顶点与底点确定纵向比例
         double top = rowY[0];
         double bottom = rowY[6];
-        double size = bottom - top;
-        if (size <= 4) {
+        double sizeY = bottom - top;
+        if (sizeY <= 4) {
             return null;
         }
-        double centerX = rows.get(start + 3).get(0)[0];
+        // **横向必须单独量**：真实符阵不是正方形。实测 1264×2780 上
+        // 竖直 284 px、水平只有 237 px（宽高比 0.834）。早前把横向也按 284 算，
+        // 上下两排 4 个外圈点各偏 23 px，只命中 7/11 —— 这就是漏判的真因。
+        double minX = Double.MAX_VALUE;
+        double maxX = -Double.MAX_VALUE;
+        for (int k = 0; k < 7; k++) {
+            for (double[] d : rows.get(start + k)) {
+                minX = Math.min(minX, d[0]);
+                maxX = Math.max(maxX, d[0]);
+            }
+        }
+        double sizeX = maxX - minX;
+        if (sizeX <= 4) {
+            return null;
+        }
+        double centerX = (minX + maxX) / 2.0;
 
         Result r = new Result();
         r.blobs = base.blobs;
         int matched = 0;
-        double tol = Math.max(2.5, size * 0.06);
+        double tol = Math.max(2.5, Math.max(sizeX, sizeY) * 0.08);
         for (int node = 0; node < GlyphGrid.NODE_COUNT; node++) {
             double px = GlyphGrid.POS[node][0];
             double py = GlyphGrid.POS[node][1];
-            double ex = centerX + (px - 0.5) * size;
-            double ey = top + py * size;
+            double ex = centerX + (px - 0.5) * sizeX;
+            double ey = top + py * sizeY;
             if (hasDotNear(rows, start, ex, ey, tol)) {
                 matched++;
             }
         }
         r.matched = matched;
         r.score = matched / (double) GlyphGrid.NODE_COUNT;
-        // 期望宽度接近高度（格点是 1:1 的），否则多半不是符阵
-        double expectedLeft = centerX - 0.5 * size;
-        double expectedRight = centerX + 0.5 * size;
-        boolean widthOk = expectedLeft > -size * 0.1;
-        r.found = matched >= 10 && widthOk;
-        r.detail = String.format(java.util.Locale.US, "7 行拟合 size=%.1f tol=%.1f", size, tol);
+        r.found = matched >= 10;
+        r.detail = String.format(java.util.Locale.US,
+                "拟合 sizeX=%.1f sizeY=%.1f tol=%.1f", sizeX, sizeY, tol);
         return r;
     }
 

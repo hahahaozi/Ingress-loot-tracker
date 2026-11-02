@@ -56,7 +56,7 @@ public final class GlyphDetectCheck {
         GlyphDetector.Result r4 = detect(noise);
         check("噪声图不应判为 FOUND", !r4.found, r4.toString());
 
-        // ---- 负样本 3：真机帧 ----
+        // ---- 负样本 3：真机帧（文件名含 glyph- 的当正样本）----
         Path p = Paths.get(dir);
         if (Files.isDirectory(p)) {
             File[] files = p.toFile().listFiles((d, n) -> n.toLowerCase().endsWith(".png"));
@@ -66,8 +66,13 @@ public final class GlyphDetectCheck {
                     if (img == null) {
                         continue;
                     }
+                    boolean expectFound = f.getName().toLowerCase().contains("glyph-");
                     GlyphDetector.Result rr = detect(img);
-                    check("真实帧 " + f.getName() + " 不应判为 FOUND", !rr.found, rr.toString());
+                    if (expectFound) {
+                        check("真机符阵帧 " + f.getName() + " 应判为 FOUND", rr.found, rr.toString());
+                    } else {
+                        check("真实帧 " + f.getName() + " 不应判为 FOUND", !rr.found, rr.toString());
+                    }
                 }
             }
         }
