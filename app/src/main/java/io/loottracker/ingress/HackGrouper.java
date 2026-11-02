@@ -158,6 +158,17 @@ public final class HackGrouper {
                     hacks.add(pending);
                     pending = null;
                 }
+                // 同一条失败提示会占多帧（实测「能量塔过热故障」两帧相隔 1 s），
+                // 必须合并，否则库里出现两条一模一样的失败记录。
+                HackRecord prevFail = hacks.isEmpty() ? null : hacks.get(hacks.size() - 1);
+                if (prevFail != null && prevFail.failed && prevFail.kind == HackRecord.Kind.HACK) {
+                    String prev = prevFail.failReason == null ? "" : prevFail.failReason;
+                    String now = ev.reason == null ? "" : ev.reason;
+                    if (prev.equals(now)) {
+                        prevFail.closedAtMs = ev.tsMs;
+                        continue;
+                    }
+                }
                 HackRecord r = new HackRecord();
                 r.kind = HackRecord.Kind.HACK;
                 r.portalName = "(hack 失败)";
