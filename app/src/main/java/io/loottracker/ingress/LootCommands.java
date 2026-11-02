@@ -243,6 +243,7 @@ public final class LootCommands {
                 layout = det.layout;
             }
             GlyphTable table = loadGlyphTable(context);
+            int slot = GlyphStrokeReader.detectSlot(argb, w2, h2);
             GlyphStrokeReader.Result r;
             if (!det.found) {
                 // 不是符阵界面：别报「没提取到边」，直接说明原因，免得误以为是算法问题
@@ -250,6 +251,13 @@ public final class LootCommands {
                 r.detail = "不是符阵界面（" + det.detail + "）";
             } else {
                 r = GlyphStrokeReader.read(argb, w2, h2, layout, table);
+                if (slot < 0 && r.name != null) {
+                    // 没有金色槽位高亮 = 不是「进行中的落笔」。
+                    // 实测「命令频道正在打开…」过渡画面的淡入光晕会被误提取成短笔画，
+                    // 在真机上表现为凭空冒出一个画符名。
+                    r.detail = "没有金色槽位高亮（过渡画面或还没开始画）：暂不判定为 " + r.name;
+                    r.name = null;
+                }
             }
             StringBuilder sb = new StringBuilder();
             sb.append("{\n  \"frame\": \"").append(file.getName()).append("\",\n");

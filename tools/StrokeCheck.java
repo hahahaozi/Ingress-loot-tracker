@@ -190,7 +190,19 @@ public final class StrokeCheck {
         for (int i = 0; i < hacks.size(); i++) {
             List<String> names = new ArrayList<>();
             List<String> partial = new ArrayList<>();
+            // 过渡画面（「命令频道正在打开…」等）没有金色槽位高亮，却可能被误提取成短笔画。
+            // 规则：同一局里只要有笔画带金色槽位，就把 slot<0 的笔画全部丢掉。
+            boolean hackHasSlot = false;
             for (Stroke s : hacks.get(i)) {
+                if (s.slot >= 0) {
+                    hackHasSlot = true;
+                    break;
+                }
+            }
+            for (Stroke s : hacks.get(i)) {
+                if (hackHasSlot && s.slot < 0) {
+                    continue;   // 过渡画面误提取，跳过
+                }
                 Frame b = s.best();
                 if (b.glyph != null) {
                     // 折叠连续重复（切分残留）
