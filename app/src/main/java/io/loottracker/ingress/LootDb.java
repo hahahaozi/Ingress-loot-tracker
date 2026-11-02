@@ -28,6 +28,14 @@ public final class LootDb extends SQLiteOpenHelper {
     public static final String DB_NAME = "loot.db";
     public static final int DB_VERSION = 1;
 
+    /**
+     * 写进 {@code source_app_version} 的版本号，与 {@code app/build.gradle} 的 {@code versionName} 保持一致。
+     *
+     * <p>为什么不用 {@code BuildConfig}：项目里 {@code buildFeatures { buildConfig false }}，
+     * 为了一个字符串开 BuildConfig 不划算。改版本号时两处一起改（gradle + 这里）。</p>
+     */
+    public static final String SOURCE_APP_VERSION = "0.2.0-m1";
+
     public static final String TABLE_RECORD = "hack_record";
     public static final String TABLE_ITEM = "hack_item";
 
@@ -219,7 +227,7 @@ public final class LootDb extends SQLiteOpenHelper {
         cv.put("fail_reason", emptyToNull(r.failReason));
         cv.put("portal_name", emptyToNull(r.portalName));
         cv.put("game_language", "zh-Hans");
-        cv.put("source_app_version", "0.1.0-m0");
+        cv.put("source_app_version", SOURCE_APP_VERSION);
         db.insertOrThrow(TABLE_RECORD, null, cv);
 
         int seq = 0;
