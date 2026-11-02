@@ -1,0 +1,91 @@
+package io.loottracker.ingress;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+
+/**
+ * 用户设置（M2-B）的持久化。
+ *
+ * <p>为什么要有这一层：M1 里这些值全是写死的常量——归组的簇间隔/会话空档、
+ * HUD 最多显示几件、数据保留多久。实战中它们需要按玩家习惯和门群密度调，
+ * 不然换一种打法就得改代码重打包。</p>
+ *
+ * <p>取值都会做一次**合法区间夹紧**，因为设置页是自由输入，脏值不能让归组崩掉。</p>
+ */
+public final class SettingsPrefs {
+
+    private static final String FILE = "loot_settings";
+
+    private static final String KEY_CLUSTER_GAP = "cluster_gap_ms";
+    private static final String KEY_SESSION_GAP = "session_gap_ms";
+    private static final String KEY_HUD_MAX_ITEMS = "hud_max_items";
+    private static final String KEY_RETENTION_DAYS = "retention_days";
+
+    /** 默认值与 {@link HackGrouper.Options#DEFAULTS} 保持一致。 */
+    public static final int DEFAULT_CLUSTER_GAP_MS = 3000;
+    public static final int DEFAULT_SESSION_GAP_MS = 20000;
+    public static final int DEFAULT_HUD_MAX_ITEMS = 4;
+    /** 0 表示永不清理。 */
+    public static final int DEFAULT_RETENTION_DAYS = 90;
+
+    private SettingsPrefs() {
+    }
+
+    private static SharedPreferences prefs(Context context) {
+        return context.getApplicationContext().getSharedPreferences(FILE, Context.MODE_PRIVATE);
+    }
+
+    /** 同一面板多帧之间允许的最大间隔（毫秒），合法区间 500–15000。 */
+    public static int clusterGapMs(Context context) {
+        int v = prefs(context).getInt(KEY_CLUSTER_GAP, DEFAULT_CLUSTER_GAP_MS);
+        return clamp(v, 500, 15_000);
+    }
+
+    /** 两段录制之间的空档（毫秒），合法区间 5000–600000。 */
+    public static int sessionGapMs(Context context) {
+        int v = prefs(context).getInt(KEY_SESSION_GAP, DEFAULT_SESSION_GAP_MS);
+        return clamp(v, 5_000, 600_000);
+    }
+
+    /** HUD 每桶最多显示几件，合法区间 1–10。 */
+    public static int hudMaxItems(Context context) {
+        int v = prefs(context).getInt(KEY_HUD_MAX_ITEMS, DEFAULT_HUD_MAX_ITEMS);
+        return clamp(v, 1, 10);
+    }
+
+    /** 数据保留天数，0 = 永不清理；合法区间 0–3650。 */
+    public static int retentionDays(Context context) {
+        int v = prefs(context).getInt(KEY_RETENTION_DAYS, DEFAULT_RETENTION_DAYS);
+        return clamp(v, 0, 3650);
+    }
+
+    public static void setClusterGapMs(Context context, int ms) {
+        prefs(context).edit().putInt(KEY_CLUSTER_GAP, clamp(ms, 500, 15_000)).apply();
+    }
+
+    public static void setSessionGapMs(Context context, int ms) {
+        prefs(context).edit().putInt(KEY_SESSION_GAP, clamp(ms, 5_000, 600_000)).apply();
+    }
+
+    public static void setHudMaxItems(Context context, int n) {
+        prefs(context).edit().putInt(KEY_HUD_MAX_ITEMS, clamp(n, 1, 10)).apply();
+    }
+
+    public static void setRetentionDays(Context context, int days) {
+        prefs(context).edit().putInt(KEY_RETENTION_DAYS, clamp(days, 0, 3650)).apply();
+    }
+
+    /** 还原全部默认值（不动 ROI 校准）。 */
+    public static void resetDefaults(Context context) {
+        prefs(context).edit().clear().apply();
+    }
+
+    /** 归组参数（供 {@link HackGrouper#group} 使用）。 */
+    public static HackGrouper.Options groupingOptions(Context context) {
+        return new HackGrouper.Options(clusterGapMs(context), sessionGapMs(context));
+    }
+
+    private static int clamp(int v, int min, int max) {
+        return Math.max(min, Math.min(max, v));
+    }
+}

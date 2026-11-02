@@ -60,6 +60,9 @@ public final class HackRecord {
     /** 本会话内的序号，从 1 开始（对应 iOS 的 {@code order}）。 */
     public int orderInSession;
 
+    /** 采集时区相对 UTC 的分钟偏移（对应 iOS 的 {@code utc_offset_minutes}）。 */
+    public int utcOffsetMinutes;
+
     /** 从数据库读回时缓存的 id；新建记录时为空，由 {@link #recordId()} 现算。 */
     String _recordId;
 

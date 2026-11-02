@@ -35,6 +35,24 @@
             android:exported="false"
             android:label="@string/app_name" />
 
+        <!-- M2 设置页：归组参数 / HUD 件数 / 保留天数 / ROI 维护 -->
+        <activity
+            android:name=".SettingsActivity"
+            android:exported="false"
+            android:label="@string/app_name" />
+
+        <!-- M2 校准向导：选帧 → 自校准 → 预览 → 保存 -->
+        <activity
+            android:name=".CalibrationActivity"
+            android:exported="false"
+            android:label="@string/app_name" />
+
+        <!-- M2 画符助手：题库浏览 + 手画识别 + 练习（题库由使用者提供） -->
+        <activity
+            android:name=".GlyphActivity"
+            android:exported="false"
+            android:label="@string/app_name" />
+
         <!-- 抓屏前台服务：MediaProjection + ImageReader，统计帧率/黑帧/功耗样本 -->
         <service
             android:name=".CaptureService"

@@ -793,7 +793,8 @@ public class CaptureService extends Service {
         final Context app = getApplicationContext();
         new Thread(() -> {
             try {
-                HackIngest.Summary s = HackIngest.ingest(ocrDir, LootDb.get(app));
+                HackIngest.Summary s = HackIngest.ingest(ocrDir, LootDb.get(app),
+                        SettingsPrefs.groupingOptions(app), SettingsPrefs.hudMaxItems(app));
                 File root = ProbeReport.probeDir(app);
                 if (root != null) {
                     writeText(new File(root, "ingest.json"), s.toJson());

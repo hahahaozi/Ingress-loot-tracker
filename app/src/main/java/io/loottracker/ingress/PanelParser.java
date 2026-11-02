@@ -50,8 +50,7 @@ public final class PanelParser {
     }
 
     /** 一件掉落物品。 */
-    public static final class Item {
-        public final String level;    // "L4" 或 ""（无等级物品）
+    public static final class Item {        public final String level;    // "L4" 或 ""（无等级物品）
         public final String count;    // "x1"
         public final String name;     // 规范化后的名称
         public final String rawName;  // 纠错前的原始名称
@@ -63,6 +62,15 @@ public final class PanelParser {
             this.name = name;
             this.rawName = rawName;
             this.corrected = corrected;
+        }
+
+        /**
+         * 公开构造入口（给包外的离线校验/工具用）。
+         *
+         * <p>包内代码可以直接用构造器；{@code tools/*Check.java} 在默认包里，需要这个工厂。</p>
+         */
+        public static Item of(String level, String count, String name) {
+            return new Item(level, count, name, name, false);
         }
 
         @Override

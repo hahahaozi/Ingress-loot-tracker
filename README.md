@@ -5,7 +5,7 @@
 
 ## 当前状态
 
-- 阶段：**M1 已完成（记录器可用）**，下一步 M2 候选见交接文档 §8.5
+- 阶段：**M2 进行中**（A CSV 导出 / B 设置页 / C 校准向导 / D 失败原因统计 / E 画符助手 均已落地，详见 [docs/M2-进展.md](docs/M2-进展.md)）
 - ✅ **M0 真机实测通过（OnePlus PJE110 / Android 16）**：
   - **Ingress 没有 `FLAG_SECURE`，MediaProjection 能拍到完整清晰的游戏画面**（最关键的未知数，答案是好的）
   - 悬浮窗能盖在游戏上，未被 `HIDE_OVERLAY_WINDOWS` 屏蔽

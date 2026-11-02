@@ -68,13 +68,26 @@ public final class HackIngest {
     }
 
     /**
+     * 归组并落库（使用 M1 的默认参数）。
+     *
+     * @deprecated 请用带 {@link HackGrouper.Options} 的重载，参数来自用户设置（M2-B）。
+     */
+    @Deprecated
+    public static Summary ingest(File ocrDir, LootDb db) throws IOException {
+        return ingest(ocrDir, db, HackGrouper.Options.DEFAULTS, 4);
+    }
+
+    /**
      * 归组并落库。
      *
-     * @param ocrDir 含 {@code *.ocr.txt} 的目录
-     * @param db     数据库
+     * @param ocrDir      含 {@code *.ocr.txt} 的目录
+     * @param db          数据库
+     * @param options     归组参数（来自 {@link SettingsPrefs}）
+     * @param hudMaxItems HUD 每桶最多显示几件（来自设置）
      * @throws IOException 读文件失败
      */
-    public static Summary ingest(File ocrDir, LootDb db) throws IOException {
+    public static Summary ingest(File ocrDir, LootDb db,
+                                 HackGrouper.Options options, int hudMaxItems) throws IOException {
         Summary s = new Summary();
         if (ocrDir == null || !ocrDir.isDirectory()) {
             return s;
@@ -95,7 +108,7 @@ public final class HackIngest {
         }
         s.usableFrames = frames.size();
 
-        List<HackRecord> records = HackGrouper.group(frames, HackGrouper.Options.DEFAULTS);
+        List<HackRecord> records = HackGrouper.group(frames, options);
         s.records = records.size();
         for (HackRecord r : records) {
             if (r.kind == HackRecord.Kind.DROP) {
@@ -123,7 +136,7 @@ public final class HackIngest {
             latest = records.get(records.size() - 1);
         }
         ProbeState state = ProbeState.get();
-        state.lastLootSummary = latest == null ? "" : latest.hudText(4);
+        state.lastLootSummary = latest == null ? "" : latest.hudText(hudMaxItems);
         state.notifyChanged();
 
         return s;

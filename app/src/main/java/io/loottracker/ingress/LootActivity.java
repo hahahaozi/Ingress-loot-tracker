@@ -5,6 +5,7 @@ import android.app.AlertDialog;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.os.Bundle;
+import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -15,6 +16,7 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.io.File;
 import java.util.List;
 
 /**
@@ -34,7 +36,6 @@ public final class LootActivity extends Activity {
     private static final String TAG = "M0_PROBE";
     /** 列表最多展示多少条（避免一次布局太多 View）。 */
     private static final int MAX_ROWS = 80;
-
     private LootDb db;
     private LinearLayout content;
     private ScrollView scroll;
@@ -81,6 +82,24 @@ public final class LootActivity extends Activity {
         refresh.setText("刷新");
         refresh.setOnClickListener(v -> refresh());
         content.addView(refresh, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        Button export = new Button(this);
+        export.setText("导出 CSV（iOS 兼容格式）");
+        export.setOnClickListener(v -> exportCsv());
+        content.addView(export, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        Button settings = new Button(this);
+        settings.setText("设置");
+        settings.setOnClickListener(v -> {
+            try {
+                startActivity(new android.content.Intent(this, SettingsActivity.class));
+            } catch (Throwable t) {
+                Toast.makeText(this, "打开设置失败：" + t.getMessage(), Toast.LENGTH_LONG).show();
+            }
+        });
+        content.addView(settings, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         LootDb.Stats stats = db.stats();
@@ -132,6 +151,19 @@ public final class LootActivity extends Activity {
         } else {
             StringBuilder sb = new StringBuilder();
             for (LootDb.DayTotal t : days) {
+                sb.append(t).append('\n');
+            }
+            content.addView(body(sb.toString().trim()));
+        }
+
+        // M2-D：失败 hack 的原因分布（hack 失败时没有掉落面板，只能靠提示文案归类）
+        List<LootDb.FailTotal> fails = db.failReasonTotals();
+        content.addView(section("失败原因"));
+        if (fails.isEmpty()) {
+            content.addView(body("还没有失败的 hack 记录。"));
+        } else {
+            StringBuilder sb = new StringBuilder();
+            for (LootDb.FailTotal t : fails) {
                 sb.append(t).append('\n');
             }
             content.addView(body(sb.toString().trim()));
@@ -251,6 +283,44 @@ public final class LootActivity extends Activity {
                 sb.append("  (").append(canonical).append(')');
             }
             sb.append('\n');
+        }
+    }
+
+    /**
+     * 导出 CSV（M2-A）：写进 {@code Android/data/<pkg>/files/exports/}，可用 adb 拉走。
+     *
+     * <p>编码约束见 {@link CsvExporter}：UTF-8 **无 BOM**、CRLF。这里绝不能加 BOM、也不能改行尾，
+     * 否则 iOS 侧的读取方会读出一个多余的空字段。</p>
+     */
+    private void exportCsv() {
+        try {
+            List<HackRecord> all = db.queryAll();
+            String csv = CsvExporter.toCsv(all);
+            File base = getExternalFilesDir(null);
+            if (base == null) {
+                throw new java.io.IOException("外部文件目录不可用");
+            }
+            File dir = new File(base, "exports");
+            if (!dir.isDirectory() && !dir.mkdirs()) {
+                throw new java.io.IOException("无法创建导出目录");
+            }
+            File out = new File(dir, CsvExporter.fileName(System.currentTimeMillis()));
+            try (java.io.FileOutputStream fos = new java.io.FileOutputStream(out)) {
+                fos.write(csv.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
+            int rows = Math.max(0, csv.split("\r\n", -1).length - 2); // 去掉表头与末尾空串
+            String msg = out.getAbsolutePath()
+                    + "\n\n记录 " + all.size() + " 条、物品行 " + rows + " 行"
+                    + "\n\n用 adb 拉走：\nadb pull " + out.getAbsolutePath();
+            Log.i(TAG, "csv exported: " + out.getAbsolutePath() + " records=" + all.size());
+            new AlertDialog.Builder(this)
+                    .setTitle("已导出 CSV")
+                    .setMessage(msg)
+                    .setPositiveButton("好", null)
+                    .show();
+        } catch (Throwable t) {
+            Log.e(TAG, "export csv failed", t);
+            Toast.makeText(this, "导出失败：" + t.getMessage(), Toast.LENGTH_LONG).show();
         }
     }
 

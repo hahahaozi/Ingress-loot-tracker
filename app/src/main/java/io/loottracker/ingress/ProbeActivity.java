@@ -96,6 +96,8 @@ public class ProbeActivity extends Activity {
             setContentView(new TextView(this));
         }
         refreshStatus();
+        // 启动时按「保留天数」清理一次过期记录（M2-B）。放后台，别阻塞首屏。
+        purgeOldRecordsAsync();
         // 给 UI 一点时间落地再执行 adb 自动化动作（否则按钮引用可能还是 null）
         uiHandler.postDelayed(new Runnable() {
             @Override
@@ -255,6 +257,24 @@ public class ProbeActivity extends Activity {
             @Override
             public void onClick(View view) {
                 openLootActivity();
+            }
+        });
+        addButton(root, "设置 / Settings", new View.OnClickListener() {
+            @Override
+            public void onClick(View view) {
+                openSettings();
+            }
+        });
+        addButton(root, "校准向导 / Calibrate ROI", new View.OnClickListener() {
+            @Override
+            public void onClick(View view) {
+                openCalibration();
+            }
+        });
+        addButton(root, "画符助手 / Glyph helper", new View.OnClickListener() {
+            @Override
+            public void onClick(View view) {
+                openGlyph();
             }
         });
         addButton(root, "悬浮窗权限设置 / Overlay settings", new View.OnClickListener() {
@@ -426,12 +446,20 @@ public class ProbeActivity extends Activity {
         } else if ("loot_ui".equals(auto)) {
             // 界面不是 exported，外部 am start 进不来；用这条在应用内部打开，便于截图验证
             openLootActivity();
+        } else if ("settings_ui".equals(auto)) {
+            openSettings();
+        } else if ("calib_ui".equals(auto)) {
+            openCalibration();
+        } else if ("glyph_ui".equals(auto)) {
+            openGlyph();
         } else if ("hud_on".equals(auto)) {
             startOverlay();
         } else if ("hud_off".equals(auto)) {
             stopOverlay();
         } else if ("db_delete".equals(auto)) {
             runDbDelete(intent.getStringExtra("id"));
+        } else if ("export_csv".equals(auto)) {
+            runExportCsv();
         } else if ("calibrate_roi".equals(auto)) {
             runCalibrateRoi(intent);
         } else {
@@ -480,7 +508,9 @@ public class ProbeActivity extends Activity {
         new Thread(() -> {
             String report;
             try {
-                HackIngest.Summary s = HackIngest.ingest(ocr, LootDb.get(getApplicationContext()));
+                HackIngest.Summary s = HackIngest.ingest(ocr, LootDb.get(getApplicationContext()),
+                        SettingsPrefs.groupingOptions(ProbeActivity.this),
+                        SettingsPrefs.hudMaxItems(ProbeActivity.this));
                 report = s.toJson();
                 Log.i(TAG, "ingest: " + s.brief());
             } catch (Throwable t) {
@@ -491,6 +521,38 @@ public class ProbeActivity extends Activity {
             runOnUiThread(() -> Toast.makeText(this, "归组落库完成，见 ingest.json",
                     Toast.LENGTH_LONG).show());
         }, "loot-ingest").start();
+    }
+
+    /** 自动动作 {@code export_csv}：导出 CSV 到 {@code files/exports/}（不需要界面）。 */
+    private void runExportCsv() {
+        Log.i(TAG, "auto: export_csv");
+        new Thread(() -> {
+            String result;
+            try {
+                LootDb db = LootDb.get(getApplicationContext());
+                java.util.List<HackRecord> all = db.queryAll();
+                String csv = CsvExporter.toCsv(all);
+                File base = getExternalFilesDir(null);
+                if (base == null) {
+                    throw new java.io.IOException("外部文件目录不可用");
+                }
+                File dir = new File(base, "exports");
+                if (!dir.isDirectory() && !dir.mkdirs()) {
+                    throw new java.io.IOException("无法创建导出目录");
+                }
+                File out = new File(dir, CsvExporter.fileName(System.currentTimeMillis()));
+                try (java.io.FileOutputStream fos = new java.io.FileOutputStream(out)) {
+                    fos.write(csv.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                }
+                result = "{\"ok\": true, \"path\": " + q(out.getAbsolutePath())
+                        + ", \"records\": " + all.size() + ", \"bytes\": " + out.length() + "}";
+            } catch (Throwable t) {
+                Log.e(TAG, "export csv failed", t);
+                result = "{\"ok\": false, \"error\": " + q(t.getClass().getSimpleName()) + "}";
+            }
+            writeProbeFile("export.json", result);
+            Log.i(TAG, "export_csv: " + result);
+        }, "csv-export").start();
     }
 
     /** 自动动作 {@code db_delete}：按 record_id 删除一条记录（误录清理 / 测试用）。 */
@@ -596,7 +658,53 @@ public class ProbeActivity extends Activity {
         return "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n") + "\"";
     }
 
-    /** 打开记录与统计界面（M1-3 / M1-5）。 */    private void openLootActivity() {
+    /** 打开设置页（M2-B）。 */
+    private void openSettings() {
+        try {
+            startActivity(new Intent(this, SettingsActivity.class));
+        } catch (Throwable t) {
+            fail("打开设置页失败", t);
+        }
+    }
+
+    /** 打开校准向导（M2-C）。 */
+    private void openCalibration() {
+        try {
+            startActivity(new Intent(this, CalibrationActivity.class));
+        } catch (Throwable t) {
+            fail("打开校准向导失败", t);
+        }
+    }
+
+    /** 打开画符助手（M2-E）。 */
+    private void openGlyph() {
+        try {
+            startActivity(new Intent(this, GlyphActivity.class));
+        } catch (Throwable t) {
+            fail("打开画符助手失败", t);
+        }
+    }
+
+    /** 按设置的保留天数清理过期记录（后台线程，失败只记日志）。 */
+    private void purgeOldRecordsAsync() {
+        new Thread(() -> {
+            try {
+                int days = SettingsPrefs.retentionDays(this);
+                if (days <= 0) {
+                    return;
+                }
+                int n = LootDb.get(this).purgeOlderThan(days);
+                if (n > 0) {
+                    Log.i(TAG, "purged " + n + " expired records (older than " + days + " days)");
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "purge expired records failed", t);
+            }
+        }, "purge-old").start();
+    }
+
+    /** 打开记录与统计界面（M1-3 / M1-5）。 */
+    private void openLootActivity() {
         try {
             startActivity(new Intent(this, LootActivity.class));
         } catch (Throwable t) {

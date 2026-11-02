@@ -185,7 +185,7 @@ public class OverlayHudService extends Service {
                 }
                 java.util.List<HackRecord> recent = LootDb.get(this).queryRecent(1);
                 if (!recent.isEmpty()) {
-                    state.lastLootSummary = recent.get(0).hudText(4);
+                    state.lastLootSummary = recent.get(0).hudText(SettingsPrefs.hudMaxItems(this));
                     state.notifyChanged();
                 }
             } catch (Throwable t) {

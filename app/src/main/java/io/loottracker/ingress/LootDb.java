@@ -29,12 +29,12 @@ public final class LootDb extends SQLiteOpenHelper {
     public static final int DB_VERSION = 1;
 
     /**
-     * 写进 {@code source_app_version} 的版本号，与 {@code app/build.gradle} 的 {@code versionName} 保持一致。
+     * 写进 {@code source_app_version} 的版本号。
      *
-     * <p>为什么不用 {@code BuildConfig}：项目里 {@code buildFeatures { buildConfig false }}，
-     * 为了一个字符串开 BuildConfig 不划算。改版本号时两处一起改（gradle + 这里）。</p>
+     * <p>真正的值在 {@link AppInfo}（纯 Java，供 CSV 导出器离线复用）；
+     * 这里保留常量是为了库里其它地方读起来顺手。</p>
      */
-    public static final String SOURCE_APP_VERSION = "0.2.0-m1";
+    public static final String SOURCE_APP_VERSION = AppInfo.VERSION;
 
     public static final String TABLE_RECORD = "hack_record";
     public static final String TABLE_ITEM = "hack_item";
@@ -216,7 +216,8 @@ public final class LootDb extends SQLiteOpenHelper {
         cv.put("time_basis", r.kind == HackRecord.Kind.DROP ? "drop_closed" : "hack_first_seen");
         cv.put("started_at_utc", r.startedAtMs);
         cv.put("closed_at_utc", r.closedAtMs > 0 ? r.closedAtMs : null);
-        cv.put("utc_offset_minutes", utcOffsetMinutes(r.startedAtMs));
+        cv.put("utc_offset_minutes", r.utcOffsetMinutes != 0
+                ? r.utcOffsetMinutes : utcOffsetMinutes(r.startedAtMs));
         cv.put("session", r.sessionIndex);
         cv.put("order_in_session", r.orderInSession);
         cv.put("read_status", r.readStatus);
@@ -366,6 +367,7 @@ public final class LootDb extends SQLiteOpenHelper {
         r.association = nullToEmpty(c.getString(c.getColumnIndexOrThrow("association")));
         r.sessionIndex = c.getInt(c.getColumnIndexOrThrow("session"));
         r.orderInSession = c.getInt(c.getColumnIndexOrThrow("order_in_session"));
+        r.utcOffsetMinutes = c.getInt(c.getColumnIndexOrThrow("utc_offset_minutes"));
         r._recordId = c.getString(c.getColumnIndexOrThrow("record_id"));
         return r;
     }
@@ -515,6 +517,61 @@ public final class LootDb extends SQLiteOpenHelper {
             }
         }
         return out;
+    }
+
+    /** 全部记录，**按时间正序**（CSV 规范要求按时间排序）。 */
+    public List<HackRecord> queryAll() {
+        SQLiteDatabase db = getReadableDatabase();
+        List<HackRecord> out = new ArrayList<>();
+        try (Cursor c = db.query(TABLE_RECORD, null, null, null, null, null, "started_at_utc ASC", null)) {
+            while (c.moveToNext()) {
+                out.add(readRecord(c));
+            }
+        }
+        for (HackRecord r : out) {
+            loadItems(db, r);
+        }
+        return out;
+    }
+
+    /** 失败原因分布（M2-D）。 */
+    public static final class FailTotal {
+        public final String reason;
+        public final int count;
+
+        FailTotal(String reason, int count) {
+            this.reason = reason;
+            this.count = count;
+        }
+
+        @Override
+        public String toString() {
+            return reason + "：" + count + " 次";
+        }
+    }
+
+    /** 失败 hack 的原因分布（按次数降序）。 */
+    public List<FailTotal> failReasonTotals() {
+        SQLiteDatabase db = getReadableDatabase();
+        List<FailTotal> out = new ArrayList<>();
+        String sql = "SELECT COALESCE(NULLIF(fail_reason, ''), '（未记录原因）'), COUNT(*) FROM "
+                + TABLE_RECORD + " WHERE failed = 1 GROUP BY 1 ORDER BY COUNT(*) DESC";
+        try (Cursor c = db.rawQuery(sql, null)) {
+            while (c.moveToNext()) {
+                out.add(new FailTotal(c.getString(0), c.getInt(1)));
+            }
+        }
+        return out;
+    }
+
+    /** 删除早于 {@code days} 天的记录（对应设置里的「数据保留天数」）。0 或负数=不删。 */
+    public int purgeOlderThan(int days) {
+        if (days <= 0) {
+            return 0;
+        }
+        long cutoff = System.currentTimeMillis() - days * 86_400_000L;
+        return getWritableDatabase().delete(TABLE_RECORD, "started_at_utc < ?",
+                new String[]{String.valueOf(cutoff)});
     }
 
     private static int scalarInt(SQLiteDatabase db, String sql, String[] args) {
