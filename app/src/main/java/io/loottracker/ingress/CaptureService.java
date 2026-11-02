@@ -216,6 +216,12 @@ public class CaptureService extends Service {
     private long panelWatchStartMs;
     /** 本次面板监视已抓到几帧（最多 3 帧后入库）。 */
     private int panelHits;
+    /** M3：采集期间顺带读到的门等级与结果页成绩（按时间戳就近挂到记录上）。 */
+    private final HackContext hackContext = new HackContext();
+    private long lastPortalProbeMs;
+    private int panelProbeTicks;
+    /** 门等级探测间隔（毫秒）：门界面会停留几秒，2 s 足够。 */
+    private static final long PORTAL_PROBE_INTERVAL_MS = 2000L;
     private long lastPanelProbeMs;
     /** 符阵消失多久算「画完了」（毫秒）。 */
     private static final long GLYPH_GONE_MS = 3000L;
@@ -995,6 +1001,100 @@ public class CaptureService extends Service {
      * <p>命中面板（有物品行或识别出面板类型）才保存这一帧的 OCR 文本并入库，
      * 然后把状态切回待机。超时（45 s）也回待机，避免一直空转。</p>
      */
+    /** probe 目录下的元数据文件（门等级 / 结果页成绩）。 */
+    private File hackContextFile() {
+        File dir = ProbeReport.probeDir(this);
+        return dir == null ? null : new File(dir, "hack-context.json");
+    }
+
+    private void saveHackContext() {
+        hackContext.save(hackContextFile());
+    }
+
+    /**
+     * M3-2：待机时读门界面左上角的等级数字（ADR-028：只读，不估算）。
+     *
+     * <p>画符 hack 必须先开门界面，所以读到之后，入库时按「不晚于 hack 开始且 3 分钟内」
+     * 就近挂到那次 hack 上。</p>
+     */
+    private void probePortalLevel(long nowMs) {
+        if (lastPortalProbeMs != 0L && nowMs - lastPortalProbeMs < PORTAL_PROBE_INTERVAL_MS) {
+            return;
+        }
+        lastPortalProbeMs = nowMs;
+        final Bitmap bmp;
+        try {
+            bmp = buildBitmapFromCache();
+        } catch (Throwable t) {
+            return;
+        }
+        if (bmp == null) {
+            return;
+        }
+        List<float[]> rects = new ArrayList<>();
+        rects.add(new float[]{0.00f, 0.02f, 0.20f, 0.10f});
+        recognizeRegions(bmp, rects, 0, new StringBuilder(), 0, 0L, new ProbeOcr.Callback() {
+            @Override
+            public void onDone(ProbeOcr.Result r) {
+                String text = r.text == null ? "" : r.text.replace("[roi1]", "").trim();
+                int level = ResultPageReader.parsePortalLevel(text);
+                if (level > 0) {
+                    hackContext.addPortalLevel(System.currentTimeMillis(), level);
+                    saveHackContext();
+                    appendEvent("portal level=" + level);
+                }
+            }
+
+            @Override
+            public void onError(Throwable t) {
+                // 下一拍再试
+            }
+        });
+    }
+
+    /**
+     * M3-1：读结果页的「入侵奖励 / 速度奖励」。
+     *
+     * <p>结果页在符阵结束后立刻出现，带文字的掉落面板要等玩家点掉它才出现，
+     * 所以面板监视里交替探测两者。符格数暂不取（爆光会粘连，见 M3 文档 TODO）。</p>
+     */
+    private void probeResultPage(long nowMs) {
+        final Bitmap bmp;
+        try {
+            bmp = buildBitmapFromCache();
+        } catch (Throwable t) {
+            return;
+        }
+        if (bmp == null) {
+            return;
+        }
+        List<float[]> rects = new ArrayList<>();
+        rects.add(new float[]{0.08f, 0.26f, 0.92f, 0.56f});
+        recognizeRegions(bmp, rects, 0, new StringBuilder(), 0, 0L, new ProbeOcr.Callback() {
+            @Override
+            public void onDone(ProbeOcr.Result r) {
+                String text = r.text == null ? "" : r.text;
+                if (!ResultPageReader.isResultPage(text)) {
+                    return;
+                }
+                int[] bonuses = ResultPageReader.parseBonuses(text);
+                HackContext.ResultPage rp = new HackContext.ResultPage();
+                rp.tsMs = System.currentTimeMillis();
+                rp.state = "success";
+                rp.glyphCount = -1;
+                rp.hackingBonus = bonuses[0];
+                rp.speedBonus = bonuses[1];
+                hackContext.addResult(rp);
+                saveHackContext();
+                appendEvent("result page hacking=" + bonuses[0] + " speed=" + bonuses[1]);
+            }
+
+            @Override
+            public void onError(Throwable t) {
+                // 忽略
+            }
+        });
+    }
     private void panelWatchTick(long nowMs) {
         if (panelWatchStartMs == 0L) {
             panelWatchStartMs = nowMs;
@@ -1017,6 +1117,12 @@ public class CaptureService extends Service {
             return;
         }
         if (bmp == null) {
+            return;
+        }
+        // 交替：偶数拍 OCR 面板窄带，奇数拍 OCR 结果页条带
+        panelProbeTicks++;
+        if (panelProbeTicks % 2 == 0) {
+            probeResultPage(nowMs);
             return;
         }
         final List<float[]> rects = parseRoi(RoiPrefs.get(this));

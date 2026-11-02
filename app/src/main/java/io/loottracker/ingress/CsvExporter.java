@@ -167,21 +167,21 @@ public final class CsvExporter {
         f[i++] = NA;                                   // rarity_source
         f[i++] = it == null ? NA : String.valueOf(quantityOf(it));
         f[i++] = NA;                                   // multiplied（红字倍率）
-        f[i++] = NA;                                   // hack_state
-        f[i++] = NA;                                   // hack_glyph_count
-        f[i++] = NA;                                   // hacking_bonus
-        f[i++] = NA;                                   // speed_bonus
-        f[i++] = NA;                                   // hacking_bonus_final
-        f[i++] = NA;                                   // speed_bonus_final
+            f[i++] = safeText(r.hackState);                // hack_state（M3-1）
+            f[i++] = r.hackGlyphCount > 0 ? String.valueOf(r.hackGlyphCount) : NA;
+            f[i++] = r.hackingBonus >= 0 ? String.valueOf(r.hackingBonus) : NA;
+            f[i++] = r.speedBonus >= 0 ? String.valueOf(r.speedBonus) : NA;
+            f[i++] = r.hackingBonusFinal >= 0 ? String.valueOf(r.hackingBonusFinal) : NA;
+            f[i++] = r.speedBonusFinal >= 0 ? String.valueOf(r.speedBonusFinal) : NA;
         f[i++] = r.sqlCommandMode();
         f[i++] = NA;                                   // speed_command
         f[i++] = NA;                                   // key_command
         f[i++] = NA;                                   // speed_command_status
         f[i++] = NA;                                   // key_command_status
-        f[i++] = NA;                                   // portal_level_low
-        f[i++] = NA;                                   // portal_level_high
-        f[i++] = NA;                                   // portal_level_confidence
-        f[i++] = NA;                                   // portal_level_conflict
+            f[i++] = r.portalLevelLow > 0 ? String.valueOf(r.portalLevelLow) : NA;
+            f[i++] = r.portalLevelHigh > 0 ? String.valueOf(r.portalLevelHigh) : NA;
+            f[i++] = safeText(r.portalLevelConfidence);
+            f[i++] = r.portalLevelConflict ? "true" : NA;
         f[i++] = NA;                                   // capture_mode
         f[i++] = "zh-Hans";                            // game_language：我们只跑中文模型
         f[i++] = NA;                                   // game_language_source

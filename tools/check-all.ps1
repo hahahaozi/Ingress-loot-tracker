@@ -17,7 +17,7 @@ $out = Join-Path $root 'build\tools'
 $pureJava = @(
     'GlyphGrid', 'GlyphDetector', 'GlyphTable', 'GlyphStrokeReader',
     'PanelParser', 'ItemCatalog', 'HackFrame', 'HackRecord', 'HackGrouper',
-    'CsvExporter', 'AppInfo'
+    'CsvExporter', 'AppInfo', 'ResultPageReader', 'HackContext'
 )
 $appSrc = $pureJava | ForEach-Object {
     Join-Path $root "app/src/main/java/io/loottracker/ingress/$_.java"
@@ -55,6 +55,7 @@ Run-Check '画符全量准确性（142 个画符）' 'GlyphAccuracy' @('captures
 Run-Check '符阵检测（正负样本）' 'GlyphDetectCheck' @('captures/detect-samples')
 Run-Check '矩阵配置不变量（16 项）' 'MatrixCheck' @()
 Run-Check '连续 10 次 hack 关联（真值构造）' 'AssocCheck' @()
+Run-Check '结果页/门等级解析（M3 样本）' 'ResultPageCheck' @()
 # 合成端到端：需要本地题库（不入库，没有就跳过）
 if (Test-Path 'captures/glyph-data/glyph_line.csv') {
     Run-Check '笔画识别合成端到端（142 个画符）' 'StrokeSynthCheck' @('captures/glyph-data', 'captures/synth-glyph')
@@ -68,7 +69,7 @@ if ($failed.Count -eq 0) {
     Write-Host "全部通过（$($results.Count) 项）" -ForegroundColor Green
     exit 0
 } else {
-    Write-Host "失败 $($failed.Count) / $($results.Count)" -ForegroundColor Red
+    Write-Host "失败 $(@($failed).Count) / $($results.Count)" -ForegroundColor Red
     $failed | ForEach-Object { Write-Host ("  - " + $_.Name) -ForegroundColor Red }
     exit 1
 }

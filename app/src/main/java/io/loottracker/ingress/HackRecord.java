@@ -63,6 +63,34 @@ public final class HackRecord {
     /** 采集时区相对 UTC 的分钟偏移（对应 iOS 的 {@code utc_offset_minutes}）。 */
     public int utcOffsetMinutes;
 
+    /**
+     * 结果页（M3-1）：{@code 符文入侵完成} 界面上读到的成绩。
+     *
+     * <p>未知一律用 -1 / 空串，导出时写空列（ADR-023：缺的列留空）。</p>
+     */
+    /** success | failed | ""（没读到结果页）。 */
+    public String hackState = "";
+    /** 本局画符个数（结果页顶部符格数），-1 = 未知。 */
+    public int hackGlyphCount = -1;
+    /** 入侵奖励百分比，-1 = 未知。 */
+    public int hackingBonus = -1;
+    /** 速度奖励百分比，-1 = 未知。 */
+    public int speedBonus = -1;
+    /** 动画结束后的最终值（目前与上面同值；保留对齐 iOS）。 */
+    public int hackingBonusFinal = -1;
+    public int speedBonusFinal = -1;
+
+    /**
+     * 门等级（M3-2，ADR-028）：只从门界面左上角大号数字读，**不估算**。
+     *
+     * <p>没读到就保持 -1，导出为空列。{@code portalLevelSource} 记录来源（{@code portalScreen}）。</p>
+     */
+    public int portalLevelLow = -1;
+    public int portalLevelHigh = -1;
+    public String portalLevelConfidence = "";
+    public boolean portalLevelConflict;
+    public String portalLevelSource = "";
+
     /** 从数据库读回时缓存的 id；新建记录时为空，由 {@link #recordId()} 现算。 */
     String _recordId;
 
@@ -114,6 +142,18 @@ public final class HackRecord {
 
     /** 转 JSON（adb 对账/调试用，字段名对齐 iOS 规范）。 */
     public String toJson() {
+        StringBuilder meta = new StringBuilder();
+        meta.append(",\n  \"hack_state\": \"").append(hackState)
+            .append("\",\n  \"hack_glyph_count\": ").append(hackGlyphCount)
+            .append(",\n  \"hacking_bonus\": ").append(hackingBonus)
+            .append(",\n  \"speed_bonus\": ").append(speedBonus)
+            .append(",\n  \"portal_level_low\": ").append(portalLevelLow)
+            .append(",\n  \"portal_level_high\": ").append(portalLevelHigh)
+            .append(",\n  \"portal_level_source\": \"").append(portalLevelSource).append("\"");
+        return toJsonInner(meta.toString());
+    }
+
+    private String toJsonInner(String extra) {
         return "{\"record_id\": " + q(recordId())
                 + ", \"kind\": " + q(kind == Kind.DROP ? "drop" : "hack")
                 + ", \"command_mode\": " + q(sqlCommandMode())
@@ -128,6 +168,7 @@ public final class HackRecord {
                 + ", \"bonus_count\": " + bonusCount()
                 + ", \"base\": " + itemsJson(baseItems)
                 + ", \"bonus\": " + itemsJson(bonusItems)
+                + extra
                 + '}';
     }
 

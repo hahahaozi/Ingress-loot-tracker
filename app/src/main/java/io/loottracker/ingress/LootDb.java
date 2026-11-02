@@ -26,7 +26,7 @@ import java.util.List;
 public final class LootDb extends SQLiteOpenHelper {
 
     public static final String DB_NAME = "loot.db";
-    public static final int DB_VERSION = 1;
+    public static final int DB_VERSION = 2;
 
     /**
      * 写进 {@code source_app_version} 的版本号。
@@ -96,7 +96,15 @@ public final class LootDb extends SQLiteOpenHelper {
                 + "portal_level_conflict INTEGER,"
                 + "capture_mode TEXT,"
                 + "game_language TEXT,"
-                + "source_app_version TEXT"
+                + "source_app_version TEXT,"
+                // ---- v2（M3）：结果页 + 门等级 ----
+                + "hack_state TEXT,"
+                + "hack_glyph_count INTEGER,"
+                + "hacking_bonus INTEGER,"
+                + "speed_bonus INTEGER,"
+                + "hacking_bonus_final INTEGER,"
+                + "speed_bonus_final INTEGER,"
+                + "portal_level_source TEXT"
                 + ")");
 
         db.execSQL("CREATE TABLE " + TABLE_ITEM + " ("
@@ -124,9 +132,29 @@ public final class LootDb extends SQLiteOpenHelper {
 
     @Override
     public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
-        // 目前只有 v1。加版本时在这里写逐版迁移；不要在升级时静默清库。
+        // 逐版迁移，**不清库**（清库会丢掉用户已采集的数据）。
         if (oldVersion < 1) {
             onCreate(db);
+            return;
+        }
+        if (oldVersion < 2) {
+            // v2：M3 的结果页与门等级字段
+            addColumnIfMissing(db, "hack_state", "TEXT");
+            addColumnIfMissing(db, "hack_glyph_count", "INTEGER");
+            addColumnIfMissing(db, "hacking_bonus", "INTEGER");
+            addColumnIfMissing(db, "speed_bonus", "INTEGER");
+            addColumnIfMissing(db, "hacking_bonus_final", "INTEGER");
+            addColumnIfMissing(db, "speed_bonus_final", "INTEGER");
+            addColumnIfMissing(db, "portal_level_source", "TEXT");
+        }
+    }
+
+    /** SQLite 不支持 ADD COLUMN IF NOT EXISTS，重复执行会抛异常，这里吞掉。 */
+    private static void addColumnIfMissing(SQLiteDatabase db, String column, String type) {
+        try {
+            db.execSQL("ALTER TABLE " + TABLE_RECORD + " ADD COLUMN " + column + " " + type);
+        } catch (Throwable ignored) {
+            // 列已存在
         }
     }
 
@@ -207,6 +235,20 @@ public final class LootDb extends SQLiteOpenHelper {
         return code;
     }
 
+    /** 把 M3 的字段写进 ContentValues：未知用 NULL，导出时就是空列（ADR-023）。 */
+    private static void putM3Fields(ContentValues cv, HackRecord r) {
+        cv.put("hack_state", emptyToNull(r.hackState));
+        cv.put("hack_glyph_count", r.hackGlyphCount > 0 ? r.hackGlyphCount : null);
+        cv.put("hacking_bonus", r.hackingBonus >= 0 ? r.hackingBonus : null);
+        cv.put("speed_bonus", r.speedBonus >= 0 ? r.speedBonus : null);
+        cv.put("hacking_bonus_final", r.hackingBonusFinal >= 0 ? r.hackingBonusFinal : null);
+        cv.put("speed_bonus_final", r.speedBonusFinal >= 0 ? r.speedBonusFinal : null);
+        cv.put("portal_level_low", r.portalLevelLow > 0 ? r.portalLevelLow : null);
+        cv.put("portal_level_high", r.portalLevelHigh > 0 ? r.portalLevelHigh : null);
+        cv.put("portal_level_confidence", emptyToNull(r.portalLevelConfidence));
+        cv.put("portal_level_conflict", r.portalLevelConflict ? 1 : null);
+        cv.put("portal_level_source", emptyToNull(r.portalLevelSource));
+    }
     private void insertRecord(SQLiteDatabase db, HackRecord r, String commandMode) {
         String id = r.recordId();
         ContentValues cv = new ContentValues();
@@ -229,6 +271,7 @@ public final class LootDb extends SQLiteOpenHelper {
         cv.put("portal_name", emptyToNull(r.portalName));
         cv.put("game_language", "zh-Hans");
         cv.put("source_app_version", SOURCE_APP_VERSION);
+        putM3Fields(cv, r);
         db.insertOrThrow(TABLE_RECORD, null, cv);
 
         int seq = 0;
@@ -241,6 +284,10 @@ public final class LootDb extends SQLiteOpenHelper {
         StringBuilder sb = new StringBuilder(128);
         appendSignature(sb, PANEL_PORTAL, r.baseItems);
         appendSignature(sb, PANEL_BONUS, r.bonusItems);
+        // M3 元数据也参与签名：否则「先入库记录、后补结果页/门等级」会被当成内容未变而跳过
+        sb.append("m3|").append(r.hackState).append('|').append(r.hackGlyphCount).append('|')
+                .append(r.hackingBonus).append('|').append(r.speedBonus).append('|')
+                .append(r.portalLevelLow).append('|').append(r.portalLevelHigh).append('x');
         return sb.toString();
     }
 
@@ -262,6 +309,20 @@ public final class LootDb extends SQLiteOpenHelper {
             while (c.moveToNext()) {
                 sb.append(c.getString(0)).append('|').append(c.getInt(1)).append('|')
                         .append(c.getInt(2)).append('|').append(c.getString(3)).append('\n');
+            }
+        }
+        // M3 元数据必须用**同样的格式**参与比较，否则库里那条永远对不上、每次都被判成「内容变了」
+        try (Cursor c = db.query(TABLE_RECORD,
+                new String[]{"hack_state", "hack_glyph_count", "hacking_bonus", "speed_bonus",
+                        "portal_level_low", "portal_level_high"},
+                "record_id = ?", new String[]{id}, null, null, null)) {
+            if (c.moveToFirst()) {
+                sb.append("m3|").append(nullToEmpty(getStringOrNull(c, "hack_state"))).append('|')
+                        .append(getIntOrMinus1(c, "hack_glyph_count")).append('|')
+                        .append(getIntOrMinus1(c, "hacking_bonus")).append('|')
+                        .append(getIntOrMinus1(c, "speed_bonus")).append('|')
+                        .append(getIntOrMinus1(c, "portal_level_low")).append('|')
+                        .append(getIntOrMinus1(c, "portal_level_high")).append('x');
             }
         }
         return sb.toString();
@@ -351,6 +412,17 @@ public final class LootDb extends SQLiteOpenHelper {
         return out;
     }
 
+    /** 列不存在或为 NULL 时返回 null（老库升级后也安全）。 */
+    private static String getStringOrNull(Cursor c, String column) {
+        int idx = c.getColumnIndex(column);
+        return idx < 0 || c.isNull(idx) ? null : c.getString(idx);
+    }
+
+    /** 列不存在或为 NULL 时返回 -1。 */
+    private static int getIntOrMinus1(Cursor c, String column) {
+        int idx = c.getColumnIndex(column);
+        return idx < 0 || c.isNull(idx) ? -1 : c.getInt(idx);
+    }
     private HackRecord readRecord(Cursor c) {
         HackRecord r = new HackRecord();
         r.kind = "drop".equals(c.getString(c.getColumnIndexOrThrow("kind")))
@@ -369,6 +441,17 @@ public final class LootDb extends SQLiteOpenHelper {
         r.orderInSession = c.getInt(c.getColumnIndexOrThrow("order_in_session"));
         r.utcOffsetMinutes = c.getInt(c.getColumnIndexOrThrow("utc_offset_minutes"));
         r._recordId = c.getString(c.getColumnIndexOrThrow("record_id"));
+        r.hackState = nullToEmpty(getStringOrNull(c, "hack_state"));
+        r.hackGlyphCount = getIntOrMinus1(c, "hack_glyph_count");
+        r.hackingBonus = getIntOrMinus1(c, "hacking_bonus");
+        r.speedBonus = getIntOrMinus1(c, "speed_bonus");
+        r.hackingBonusFinal = getIntOrMinus1(c, "hacking_bonus_final");
+        r.speedBonusFinal = getIntOrMinus1(c, "speed_bonus_final");
+        r.portalLevelLow = getIntOrMinus1(c, "portal_level_low");
+        r.portalLevelHigh = getIntOrMinus1(c, "portal_level_high");
+        r.portalLevelConfidence = nullToEmpty(getStringOrNull(c, "portal_level_confidence"));
+        r.portalLevelConflict = getIntOrMinus1(c, "portal_level_conflict") == 1;
+        r.portalLevelSource = nullToEmpty(getStringOrNull(c, "portal_level_source"));
         return r;
     }
 

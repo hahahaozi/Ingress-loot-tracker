@@ -109,6 +109,8 @@ public final class HackIngest {
         s.usableFrames = frames.size();
 
         List<HackRecord> records = HackGrouper.group(frames, options);
+        // M3：把采集期间顺带读到的门等级 / 结果页成绩按时间就近挂到记录上（ADR-028：只读不猜）
+        applyHackContext(records, ocrDir);
         s.records = records.size();
         for (HackRecord r : records) {
             if (r.kind == HackRecord.Kind.DROP) {
@@ -140,5 +142,49 @@ public final class HackIngest {
         state.notifyChanged();
 
         return s;
+    }
+
+    /**
+     * 把 {@link HackContext} 里的门等级与结果页成绩挂到对应记录上。
+     *
+     * <p>元数据文件在 probe 目录（{@code frames/ocr} 的上两级）；找不到就什么都不做。</p>
+     */
+    private static void applyHackContext(List<HackRecord> records, File ocrDir) {
+        File frames = ocrDir == null ? null : ocrDir.getParentFile();
+        File probe = frames == null ? null : frames.getParentFile();
+        File ctxFile = probe == null ? null : new File(probe, "hack-context.json");
+        if (ctxFile == null || !ctxFile.isFile()) {
+            return;
+        }
+        HackContext ctx = HackContext.load(ctxFile);
+        for (HackRecord r : records) {
+            if (r.kind != HackRecord.Kind.HACK || r.failed) {
+                continue;
+            }
+            int level = ctx.portalLevelFor(r.startedAtMs);
+            if (level > 0) {
+                r.portalLevelLow = level;
+                r.portalLevelHigh = level;
+                r.portalLevelConfidence = "1.0";
+                r.portalLevelSource = "portalScreen";
+            }
+            HackContext.ResultPage rp = ctx.resultFor(r.startedAtMs, r.closedAtMs);
+            if (rp != null) {
+                if (rp.state != null && !rp.state.isEmpty()) {
+                    r.hackState = rp.state;
+                }
+                if (rp.glyphCount > 0) {
+                    r.hackGlyphCount = rp.glyphCount;
+                }
+                if (rp.hackingBonus >= 0) {
+                    r.hackingBonus = rp.hackingBonus;
+                    r.hackingBonusFinal = rp.hackingBonus;
+                }
+                if (rp.speedBonus >= 0) {
+                    r.speedBonus = rp.speedBonus;
+                    r.speedBonusFinal = rp.speedBonus;
+                }
+            }
+        }
     }
 }
