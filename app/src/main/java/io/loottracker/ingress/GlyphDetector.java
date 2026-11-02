@@ -93,6 +93,11 @@ public final class GlyphDetector {
      * 得到的总倍率不同（4× vs 6×），同一帧一个判 FOUND 一个判 no —— 现在统一成 316。</p>
      */
     private static final int TARGET_WIDTH = 316;
+
+    /** 检测采样图的宽度（{@link GlyphStrokeReader} 需要按同一口径换算坐标）。 */
+    public static int targetWidth() {
+        return TARGET_WIDTH;
+    }
     /** 亮点阈值（0..255）。 */
     private static final int BRIGHT = 170;
     /** 行内点的最小/最大像素面积（降采样后）。 */
