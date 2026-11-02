@@ -445,6 +445,32 @@ public class CaptureService extends Service {
         state.notifyChanged();
     }
 
+    /**
+     * 把关键事件追加到 {@code probe/events.log}。
+     *
+     * <p>为什么需要：logcat 缓冲会被高频 OCR 日志冲掉，实测自动开录的
+     * 「auto-record START / STOP」等关键行事后查不到，端到端验证只能靠帧时间戳反推。
+     * 事件文件不参与轮转，可直接 pull 下来核对。</p>
+     */
+    private void appendEvent(String event) {
+        try {
+            File dir = ProbeReport.probeDir(this);
+            if (dir == null) {
+                return;
+            }
+            String line = new java.text.SimpleDateFormat("MM-dd HH:mm:ss.SSS", java.util.Locale.US)
+                    .format(new java.util.Date()) + "  " + event + "\n";
+            java.io.FileOutputStream fos = new java.io.FileOutputStream(
+                    new File(dir, "events.log"), true);
+            try {
+                fos.write(line.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            } finally {
+                fos.close();
+            }
+        } catch (Throwable ignored) {
+            // 事件日志失败不能影响主流程
+        }
+    }
     private void handleRecordStop() {
         if (!recording) {
             return;
@@ -455,6 +481,12 @@ public class CaptureService extends Service {
         state.recordedFrames = recordedFrames;
         state.notifyChanged();
         Log.i(TAG, "record stopped: frames=" + recordedFrames);
+        appendEvent("record stopped frames=" + recordedFrames + " auto=" + autoRecordActive);
+        // 停止录制后自动补一遍 OCR + 入库：否则游戏里画完符只留下图片，库里什么都没有。
+        // 只用本次录到的帧数做上限，避免把历史帧重复 OCR。
+        if (recordedFrames > 0) {
+            runOcrBatch(recordedFrames, RoiPrefs.get(this));
+        }
     }
 
     /** 自动采集：检测到符阵超过这么久没再出现就停录（毫秒）。 */
@@ -530,10 +562,12 @@ public class CaptureService extends Service {
                 autoRecordActive = true;
                 startRecordingInternal();
                 Log.i(TAG, "auto-record START " + res);
+                appendEvent("auto-record START " + res);
             }
         } else if (recording && autoRecordActive
                 && lastGlyphSeenMs > 0 && nowMs - lastGlyphSeenMs > AUTO_STOP_AFTER_MS) {
             Log.i(TAG, "auto-record STOP (glyph gone " + (nowMs - lastGlyphSeenMs) + "ms)");
+            appendEvent("auto-record STOP glyphGoneMs=" + (nowMs - lastGlyphSeenMs));
             autoRecordActive = false;
             handleRecordStop();
         }
@@ -641,6 +675,17 @@ public class CaptureService extends Service {
      * 每张的识别文本写到 frames/ocr/&lt;png名&gt;.ocr.txt，最后汇总一份 probe-ocr-summary.json。</p>
      */
     private void handleOcrBatch(Intent intent) {
+        int limit = intent.getIntExtra(EXTRA_OCR_LIMIT, DEFAULT_OCR_LIMIT);
+        runOcrBatch(limit, intent.getStringExtra(EXTRA_OCR_ROI));
+    }
+
+    /**
+     * 跑一批 OCR（取最近的 limit 帧），完成后自动入库。
+     *
+     * <p>抽出来是因为有两条触发路径：界面/广播的「批量 OCR」，以及**停止录制后自动补一遍**
+     * ——后者是自动开录端到端的关键，早前只停录不 OCR，游戏里画完符不会产生任何记录。</p>
+     */
+    private void runOcrBatch(int limit, String roiSpec) {
         File dir = framesDir(this);
         if (dir == null || !dir.isDirectory()) {
             ProbeState.get().setError("批量 OCR 失败：frames 目录不存在（先采集一些帧）");
@@ -648,14 +693,13 @@ public class CaptureService extends Service {
         }
         File[] all = dir.listFiles((d, name) -> name.endsWith(".jpg") || name.endsWith(".png"));
         if (all == null || all.length == 0) {
-            ProbeState.get().setError("批量 OCR 失败：目录里没有 PNG");
+            ProbeState.get().setError("批量 OCR 失败：目录里没有图片");
             return;
         }
-        int limit = intent.getIntExtra(EXTRA_OCR_LIMIT, DEFAULT_OCR_LIMIT);
         if (limit < 1) {
             limit = 1;
         }
-        final String roi = intent.getStringExtra(EXTRA_OCR_ROI);
+        final String roi = roiSpec;
         List<File> sorted = new ArrayList<>(Arrays.asList(all));
         sorted.sort(Comparator.comparingLong(File::lastModified).reversed());
         final List<File> targets = sorted.subList(0, Math.min(limit, sorted.size()));
@@ -676,6 +720,7 @@ public class CaptureService extends Service {
             state.ocrBusy = false;
             state.notifyChanged();
             Log.i(TAG, "ocr batch finished: " + targets.size() + " files");
+            appendEvent("ocr finished files=" + targets.size());
             startIngestAfterOcr(ocrDir());
             if (!capturing) {
                 stopSelf();
@@ -895,6 +940,7 @@ public class CaptureService extends Service {
                     writeText(new File(root, "ingest.json"), s.toJson());
                 }
                 Log.i(TAG, "ingest: " + s.brief());
+                appendEvent("ingest " + s.brief());
                 FrameStore.prune(app, FrameStore.DEFAULT_KEEP);
             } catch (Throwable t) {
                 reportError("归组落库失败", t);
