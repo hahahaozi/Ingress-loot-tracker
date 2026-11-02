@@ -128,10 +128,10 @@ public final class GlyphStrokeReader {
             // 先按「无向边集完全一致」查表（最严格）
             r.name = table.match(r.edges);
             if (r.name == null) {
-                // 退回「用题库做先验」：节点集合相同、且它要求的每条边都足够亮
-                r.name = matchByCoverage(table, r.visited, covByPair);
+                // 退回「用题库做先验」的容错匹配（允许节点集合有 ±1~2 的误差）
+                r.name = matchTolerant(table, r.visited, covByPair);
                 if (r.name != null) {
-                    r.detail = "按覆盖度先验匹配";
+                    r.detail = "按覆盖度容错匹配";
                 }
             }
         }
@@ -139,16 +139,19 @@ public final class GlyphStrokeReader {
     }
 
     /**
-     * 用题库做先验的匹配。
+     * 用题库做先验的**容错**匹配。
      *
-     * <p>实测笔画提取会**漏一条边**（辉光局部变暗）或**多几条边**（笔画靠近别的节点，
-     * 那段连线也亮）。此时精确边集对不上；但题库里「节点集合相同」的候选通常很少，
-     * 只要它要求的每条边都足够亮，就能定下来。</p>
+     * <p>实测笔画提取的误差就两类：**漏一条边**（辉光局部变暗）、**多出节点/边**
+     * （笔画从别的节点旁边掠过，那段连线也亮）。此时「边集完全一致」必然对不上，
+     * 所以这里给每个候选打分：它要求的边平均有多亮，再按多出/缺少的节点数扣分。</p>
+     *
+     * <p>阈值 0.8 是有意偏严的：画到一半的笔画对真画符的覆盖率只有 0.4~0.6，
+     * 会被挡掉，避免把中间帧误认成「更短的另一个画符」。</p>
      */
-    private static String matchByCoverage(GlyphTable table, Set<Integer> visited,
-                                          java.util.Map<String, Double> covByPair) {
+    private static String matchTolerant(GlyphTable table, Set<Integer> visited,
+                                        java.util.Map<String, Double> covByPair) {
         String best = null;
-        double bestMin = -1;
+        double bestScore = -1;
         for (String name : table.names()) {
             Set<String> want = GlyphGrid.normalize(table.edgesOf(name));
             if (want.isEmpty()) {
@@ -167,25 +170,34 @@ public final class GlyphStrokeReader {
                     // 跳过异常边
                 }
             }
-            if (!nodeSet.equals(visited)) {
-                continue;
-            }
-            double min = 1.0;
-            boolean ok = true;
+            double sum = 0;
             for (String e : want) {
                 Double c = covByPair.get(e);
-                if (c == null) {
-                    ok = false;
-                    break;
-                }
-                min = Math.min(min, c);
+                sum += c == null ? 0.0 : c;
             }
-            if (ok && min > bestMin) {
-                bestMin = min;
+            double meanCov = sum / want.size();
+            if (meanCov < 0.5) {
+                continue;
+            }
+            int extra = 0;
+            for (Integer v : visited) {
+                if (!nodeSet.contains(v)) {
+                    extra++;
+                }
+            }
+            int missing = 0;
+            for (Integer v : nodeSet) {
+                if (!visited.contains(v)) {
+                    missing++;
+                }
+            }
+            double score = meanCov - 0.12 * extra - 0.12 * missing;
+            if (score > bestScore) {
+                bestScore = score;
                 best = name;
             }
         }
-        return bestMin >= 0.55 ? best : null;
+        return bestScore >= 0.8 ? best : null;
     }
 
     /**

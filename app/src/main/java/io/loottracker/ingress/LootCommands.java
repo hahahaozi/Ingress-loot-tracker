@@ -151,6 +151,130 @@ public final class LootCommands {
      * <p>用途：自动采集的判据要在真机帧上验证。采集需要用户授权 MediaProjection，
      * 没法自动化，所以用这条命令对已经落盘的帧跑检测器。</p>
      */
+    /** 读使用者放到 files/glyph-table.csv 的题库（没有就返回空表）。 */
+    private static GlyphTable loadGlyphTable(Context context) {
+        File dir = context.getExternalFilesDir(null);
+        File f = dir == null ? null : new File(dir, "glyph-table.csv");
+        if (f == null || !f.isFile()) {
+            return GlyphTable.empty();
+        }
+        try {
+            String csv = new String(java.nio.file.Files.readAllBytes(f.toPath()),
+                    java.nio.charset.StandardCharsets.UTF_8);
+            return GlyphTable.parse(csv);
+        } catch (Throwable t) {
+            Log.w(TAG, "glyph table load failed", t);
+            return GlyphTable.empty();
+        }
+    }
+
+    /** frames 目录里最新的一帧（按文件名时间戳）。 */
+    private static File latestFrame(Context context) {
+        File dir = CaptureService.framesDir(context);
+        if (dir == null) {
+            return null;
+        }
+        File[] files = dir.listFiles((d, n) -> n.endsWith(".jpg") || n.endsWith(".png"));
+        if (files == null || files.length == 0) {
+            return null;
+        }
+        File newest = files[0];
+        for (File f : files) {
+            if (f.getName().compareTo(newest.getName()) > 0) {
+                newest = f;
+            }
+        }
+        return newest;
+    }
+
+    /**
+     * 屏幕笔画提取的真机入口：从一帧画符界面里还原「哪些节点被经过、连了哪些边」并识别。
+     *
+     * <p>不给 {@code frameName} 时取 frames 目录里最新的一帧，方便「刚画完就识别」。</p>
+     */
+    public static void readStroke(Context context, String frameName, Callback cb) {
+        File file;
+        if (frameName == null || frameName.trim().isEmpty()) {
+            file = latestFrame(context);
+        } else {
+            File dir = CaptureService.framesDir(context);
+            file = dir == null ? null : new File(dir, frameName.trim());
+        }
+        if (file == null || !file.isFile()) {
+            if (cb != null) {
+                cb.onResult("stroke_read: 帧不存在");
+            }
+            return;
+        }
+        Bitmap bmp;
+        try {
+            bmp = BitmapFactory.decodeFile(file.getAbsolutePath());
+        } catch (Throwable t) {
+            Log.e(TAG, "decode failed", t);
+            bmp = null;
+        }
+        if (bmp == null) {
+            if (cb != null) {
+                cb.onResult("stroke_read: 解码失败");
+            }
+            return;
+        }
+        try {
+            int w = bmp.getWidth();
+            int h = bmp.getHeight();
+            int step = Math.max(1, Math.round(w / (float) GlyphDetector.targetWidth()));
+            int w2 = Math.max(1, w / step);
+            int h2 = Math.max(1, h / step);
+            int[] full = new int[w * h];
+            bmp.getPixels(full, 0, w, 0, 0, w, h);
+            int[] argb = new int[w2 * h2];
+            for (int y = 0; y < h2; y++) {
+                int srcRow = Math.min(h - 1, y * step) * w;
+                for (int x = 0; x < w2; x++) {
+                    argb[y * w2 + x] = full[srcRow + Math.min(w - 1, x * step)];
+                }
+            }
+            GlyphDetector.Layout layout = SettingsPrefs.loadGlyphLayout(context);
+            GlyphDetector.Result det = GlyphDetector.detect(argb, w2, h2, layout);
+            if (det.layout != null) {
+                SettingsPrefs.saveGlyphLayout(context, det.layout);
+                layout = det.layout;
+            }
+            GlyphTable table = loadGlyphTable(context);
+            GlyphStrokeReader.Result r;
+            if (!det.found) {
+                // 不是符阵界面：别报「没提取到边」，直接说明原因，免得误以为是算法问题
+                r = new GlyphStrokeReader.Result();
+                r.detail = "不是符阵界面（" + det.detail + "）";
+            } else {
+                r = GlyphStrokeReader.read(argb, w2, h2, layout, table);
+            }
+            StringBuilder sb = new StringBuilder();
+            sb.append("{\n  \"frame\": \"").append(file.getName()).append("\",\n");
+            sb.append("  \"glyphScreen\": ").append(det.found).append(",\n");
+            sb.append("  \"layoutKnown\": ").append(layout != null).append(",\n");
+            sb.append("  \"visited\": ").append(r.visited).append(",\n");
+            sb.append("  \"edges\": [");
+            int i = 0;
+            for (String e : r.edges) {
+                if (i++ > 0) {
+                    sb.append(", ");
+                }
+                sb.append('"').append(e).append('"');
+            }
+            sb.append("],\n  \"name\": ")
+                    .append(r.name == null ? "null" : "\"" + r.name + "\"")
+                    .append(",\n  \"tableSize\": ").append(table.size())
+                    .append(",\n  \"detail\": \"").append(r.detail).append("\"\n}\n");
+            writeProbeFile(context, "stroke.json", sb.toString());
+            Log.i(TAG, "stroke_read " + file.getName() + " -> " + r);
+            if (cb != null) {
+                cb.onResult("stroke_read: " + r);
+            }
+        } finally {
+            bmp.recycle();
+        }
+    }
     public static void detectFrame(Context context, String frameName, Callback cb) {
         if (frameName == null || frameName.trim().isEmpty()) {
             if (cb != null) {

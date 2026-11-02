@@ -107,9 +107,17 @@ public final class GlyphActivity extends Activity {
         practice.setOnClickListener(v -> startPractice());
         root.addView(practice, marginTop(8));
 
+        // 屏幕笔画提取：把最新一帧画符截图还原成节点/边并查表
+        Button fromFrame = new Button(this);
+        fromFrame.setText("识别最近一帧的屏幕笔画");
+        fromFrame.setOnClickListener(v -> {
+            modeLine.setText("正在识别最近一帧（需先抓到画符界面）…");
+            LootCommands.readStroke(this, null, msg -> runOnUiThread(() -> modeLine.setText(msg)));
+        });
+        root.addView(fromFrame, marginTop(8));
+
         Button browse = new Button(this);
-        browse.setText("退出练习，浏览全部画符");
-        browse.setOnClickListener(v -> {
+        browse.setText("退出练习，浏览全部画符");        browse.setOnClickListener(v -> {
             practiceName = null;
             board.setInteractive(false);
             board.setShape(null);

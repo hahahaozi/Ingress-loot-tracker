@@ -185,6 +185,7 @@ public final class StrokeCheck {
         int exact = 0;
         int prefix = 0;
         int setHit = 0;
+        int runHit = 0;
         int unknown = 0;
         for (int i = 0; i < hacks.size(); i++) {
             List<String> names = new ArrayList<>();
@@ -202,6 +203,8 @@ public final class StrokeCheck {
             }
             String joined = String.join(",", names);
             boolean hit = sequences.contains(joined);
+            // 子序列级：识别出的这几笔是否连续出现在某条官方序列里（允许漏掉别的笔）
+            String run = containsAsRun(sequences, names);
             boolean pre = false;
             // 集合级：顺序不对但名字全对，说明「识别准、切分次序待修」
             boolean sameSet = false;
@@ -230,6 +233,8 @@ public final class StrokeCheck {
             }
             if (hit) {
                 exact++;
+            } else if (run != null) {
+                runHit++;
             } else if (sameSet) {
                 setHit++;
             } else if (pre) {
@@ -238,16 +243,18 @@ public final class StrokeCheck {
                 unknown++;
             }
             System.out.printf("  hack#%d  笔画%d  识别序列 = [%s]%n", i + 1, hacks.get(i).size(), joined);
-            System.out.printf("        %s%s%s%n",
-                    hit ? "完全命中官方序列" : (sameSet ? "名字全对、顺序不同 → 官方: " + setRow
-                            : (pre ? "是某条官方序列的前缀" : "官方序列里没有")),
-                    partial.isEmpty() ? "" : "  未识别笔画:" + partial,
-                    sameSet && !hit ? "" : "");
+            System.out.printf("        %s%s%n",
+                    hit ? "✅ 完全命中官方序列"
+                            : (run != null ? "◐ 连续子序列出现在官方: " + run
+                            : (sameSet ? "◐ 名字全对、顺序不同 → 官方: " + setRow
+                            : (pre ? "前缀匹配" : "官方序列里没有"))),
+                    partial.isEmpty() ? "" : "  未识别笔画:" + partial);
         }
 
         System.out.println();
-        System.out.println("序列级：完全命中 " + exact + " 局、名字全对(顺序不同) " + setHit
-                + " 局、前缀命中 " + prefix + " 局、无匹配 " + unknown + " 局");
+        System.out.println("序列级：完全命中 " + exact + " 局、连续子序列命中 " + runHit
+                + " 局、名字全对(顺序不同) " + setHit + " 局、前缀命中 " + prefix
+                + " 局、无匹配 " + unknown + " 局");
     }
 
     private static final class Frame {
@@ -329,7 +336,30 @@ public final class StrokeCheck {
             return frames.get(frames.size() - 1).visited;
         }
 
-    }    /** 从文件名 {@code frame_yyyyMMdd_HHmmss_SSS.png} 解析时间。 */
+    }
+    /** 这串名字是否连续出现在某条官方序列里（允许该序列还有别的笔）。 */
+    private static String containsAsRun(Set<String> sequences, List<String> names) {
+        if (names.isEmpty()) {
+            return null;
+        }
+        for (String seq : sequences) {
+            String[] parts = seq.split(",");
+            for (int start = 0; start + names.size() <= parts.length; start++) {
+                boolean ok = true;
+                for (int k = 0; k < names.size(); k++) {
+                    if (!parts[start + k].equals(names.get(k))) {
+                        ok = false;
+                        break;
+                    }
+                }
+                if (ok) {
+                    return seq;
+                }
+            }
+        }
+        return null;
+    }
+    /** 从文件名 {@code frame_yyyyMMdd_HHmmss_SSS.png} 解析时间。 */
     private static long timeOf(String name) {
         try {
             String s = name.replaceAll(".*frame_(\\d{8})_(\\d{6})_(\\d{3}).*", "$1$2$3");

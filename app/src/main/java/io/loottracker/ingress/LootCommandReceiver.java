@@ -20,7 +20,7 @@ import android.util.Log;
  * </pre>
  *
  * <p>支持：{@code db_selftest} / {@code db_dump} / {@code db_delete}（带 {@code -e id}）/
- * {@code ingest} / {@code export_csv} / {@code ocr_one}（带 {@code -e frame}、可选 {@code -e roiSpec}）。</p>
+ * {@code ingest} / {@code export_csv} / {@code ocr_one}（带 {@code -e frame}、可选 {@code -e roiSpec}）/`r`n * {@code stroke_read}（屏幕笔画提取，带 {@code -e frame}，省略则用最新一帧）。</p>
  *
  * <p><b>安全</b>：这个 receiver 是 exported 的（adb 不能给未导出的组件发广播），
  * 意味着同机其它应用也能触发这些命令。它们只做「读库/写文件/OCR」，
@@ -93,7 +93,11 @@ public final class LootCommandReceiver extends BroadcastReceiver {
                             cb.onResult("auto_record: " + on);
                         }
                         break;
-                    case "detect_frame":
+                    case "stroke_read":
+                    // 屏幕笔画提取：-e frame <文件名>（省略则用最新一帧）
+                    LootCommands.readStroke(context, intent.getStringExtra("frame"), cb);
+                    break;
+                case "detect_frame":
                         LootCommands.detectFrame(app, frame, cb);
                         break;
                     default:
