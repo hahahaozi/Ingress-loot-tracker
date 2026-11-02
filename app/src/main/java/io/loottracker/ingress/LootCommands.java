@@ -129,6 +129,7 @@ public final class LootCommands {
             return;
         }
         try {
+            FrameStore.prune(context, FrameStore.DEFAULT_KEEP);
             HackIngest.Summary s = HackIngest.ingest(ocr, LootDb.get(context),
                     SettingsPrefs.groupingOptions(context), SettingsPrefs.hudMaxItems(context));
             writeProbeFile(context, "ingest.json", s.toJson());

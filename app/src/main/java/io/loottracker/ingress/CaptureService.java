@@ -895,6 +895,7 @@ public class CaptureService extends Service {
                     writeText(new File(root, "ingest.json"), s.toJson());
                 }
                 Log.i(TAG, "ingest: " + s.brief());
+                FrameStore.prune(app, FrameStore.DEFAULT_KEEP);
             } catch (Throwable t) {
                 reportError("归组落库失败", t);
             }

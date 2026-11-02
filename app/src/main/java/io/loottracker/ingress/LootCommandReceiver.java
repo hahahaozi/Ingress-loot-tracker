@@ -33,6 +33,15 @@ public final class LootCommandReceiver extends BroadcastReceiver {
 
     @Override
     public void onReceive(Context context, Intent intent) {
+        // 正式构建里彻底关闭命令入口：这个 receiver 是 exported 的（adb 必须能发），
+        // 同机其它应用也能触发；虽然只做读库/写文件/OCR，但没必要在发布版暴露。
+        // 用运行时的 debuggable 标志判断（AGP 8 默认不生成 BuildConfig）。
+        boolean debuggable = (context.getApplicationInfo().flags
+                & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+        if (!debuggable) {
+            Log.w(TAG, "命令广播仅调试构建可用，已忽略");
+            return;
+        }
         if (intent == null || !ACTION.equals(intent.getAction())) {
             return;
         }
