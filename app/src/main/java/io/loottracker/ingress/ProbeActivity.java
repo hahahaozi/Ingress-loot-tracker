@@ -91,6 +91,7 @@ public class ProbeActivity extends Activity {
         super.onCreate(savedInstanceState);
         try {
             setContentView(buildContentView());
+            Ui.applySystemBarPadding(this);
         } catch (Throwable t) {
             Log.e(TAG, "build UI failed", t);
             ProbeState.get().setError("构建界面失败: " + t);
@@ -157,7 +158,8 @@ public class ProbeActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         TextView title = new TextView(this);
-        title.setText("M0 验证探针 / M0 Verification Probe");
+        // 去掉系统 ActionBar 后，应用名由这里显示（否则整页没有标题）
+        title.setText("Loot Tracker · 探针 / Probe");
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         root.addView(title, marginTop(0));

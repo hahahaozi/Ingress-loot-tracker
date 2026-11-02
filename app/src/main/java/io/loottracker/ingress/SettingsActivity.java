@@ -40,6 +40,7 @@ public final class SettingsActivity extends Activity {
         super.onCreate(savedInstanceState);
         ScrollView sv = buildUi();
         setContentView(sv);
+        Ui.applySystemBarPadding(this);
         // 关键：EditText 会抢默认焦点，ScrollView 为了显示它把第一行顶出屏幕，
         // 视觉上就像「标题栏把第一行挡住了」。而且键盘会自动弹出。
         // 解决：软键盘设为隐藏；焦点交给滚动容器；再强制滚到顶部。

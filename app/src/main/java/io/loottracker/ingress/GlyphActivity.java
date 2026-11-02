@@ -49,6 +49,7 @@ public final class GlyphActivity extends Activity {
         super.onCreate(savedInstanceState);
         ScrollView sv = buildUi();
         setContentView(sv);
+        Ui.applySystemBarPadding(this);
         // 同上：别让输入控件/焦点把页面滚偏
         getWindow().setSoftInputMode(
                 android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN);

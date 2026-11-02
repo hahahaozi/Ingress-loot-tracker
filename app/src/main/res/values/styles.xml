@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!--
+      targetSdk 36 在 Android 15+ 上强制 edge-to-edge（窗口从屏幕顶端开始），
+      而旧版 ActionBar 仍然按「内容在标题栏下方」的布局画，结果**标题压在内容第一行上**
+      （实测：标题 bounds [56,194][1208,281] 正好盖住第一项 [56,144][1208,279]）。
+
+      所以这里去掉系统 ActionBar：标题交给各页面自己的标题栏（设置/记录与统计/画符助手/校准…），
+      系统栏（状态栏、导航栏）的内边距由 Ui.applySystemBarPadding 统一处理。
+    -->
+    <style name="AppTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+    </style>
+</resources>

@@ -47,6 +47,7 @@ public final class CalibrationActivity extends Activity {
         super.onCreate(savedInstanceState);
         ScrollView sv = buildUi();
         setContentView(sv);
+        Ui.applySystemBarPadding(this);
         getWindow().setSoftInputMode(
                 android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN);
         sv.setFocusableInTouchMode(true);

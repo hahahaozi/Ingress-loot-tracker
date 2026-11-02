@@ -45,6 +45,7 @@ public final class LootActivity extends Activity {
         super.onCreate(savedInstanceState);
         db = LootDb.get(this);
         setContentView(buildShell());
+        Ui.applySystemBarPadding(this);
         // 别让焦点把页面滚偏（与设置页同一个坑）
         getWindow().setSoftInputMode(
                 android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN);
