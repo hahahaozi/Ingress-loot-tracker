@@ -6,6 +6,7 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -196,7 +197,15 @@ public final class HackGrouper {
                     hacks.add(pending);
                     pending = null;
                 } else {
-                    // 录制从中间开始，没抓到原始面板
+                    // 录制从中间开始，没抓到原始面板。
+                    // 同一个奖励面板会占多帧，**必须合并**：实测 14:48:51 与 14:48:52
+                    // 两帧内容完全相同，早前各建一条 DROP，库里出现两条重复记录。
+                    HackRecord prevDrop = hacks.isEmpty() ? null : hacks.get(hacks.size() - 1);
+                    if (prevDrop != null && prevDrop.kind == HackRecord.Kind.DROP
+                            && sameItems(prevDrop.bonusItems, ev.items)) {
+                        prevDrop.closedAtMs = ev.tsMs;
+                        continue;
+                    }
                     HackRecord r = new HackRecord();
                     r.kind = HackRecord.Kind.DROP;
                     r.portalName = "(录制从中间开始，未捕获原始面板)";
@@ -218,6 +227,22 @@ public final class HackGrouper {
     // ------------------------------------------------------------------
     // 物品合并
     // ------------------------------------------------------------------
+
+    /** 两份物品列表是否等价（按规范化后的 key 比较，忽略顺序）。 */
+    private static boolean sameItems(List<PanelParser.Item> a, List<PanelParser.Item> b) {
+        if (a == null || b == null || a.size() != b.size()) {
+            return false;
+        }
+        Set<String> ka = new LinkedHashSet<>();
+        for (PanelParser.Item it : a) {
+            ka.add(itemKey(it));
+        }
+        Set<String> kb = new LinkedHashSet<>();
+        for (PanelParser.Item it : b) {
+            kb.add(itemKey(it));
+        }
+        return ka.equals(kb);
+    }
 
     /**
      * 把一个簇里多帧的物品并成一份。四步，每一步都对应 M0 的一个真实 bug：
