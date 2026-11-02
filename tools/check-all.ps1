@@ -54,6 +54,7 @@ Run-Check '画符识别机制（几何 / 边集）' 'GlyphCheck' @()
 Run-Check '画符全量准确性（142 个画符）' 'GlyphAccuracy' @('captures/glyph-data')
 Run-Check '符阵检测（正负样本）' 'GlyphDetectCheck' @('captures/detect-samples')
 Run-Check '矩阵配置不变量（16 项）' 'MatrixCheck' @()
+Run-Check '连续 10 次 hack 关联（真值构造）' 'AssocCheck' @()
 # 合成端到端：需要本地题库（不入库，没有就跳过）
 if (Test-Path 'captures/glyph-data/glyph_line.csv') {
     Run-Check '笔画识别合成端到端（142 个画符）' 'StrokeSynthCheck' @('captures/glyph-data', 'captures/synth-glyph')
