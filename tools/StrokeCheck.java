@@ -47,7 +47,7 @@ public final class StrokeCheck {
         Set<String> sequences = loadSequences(new File(dataDir, "glyph.csv"));
         System.out.println("题库：" + table.size() + " 个画符；官方序列：" + sequences.size() + " 条");
 
-        File[] files = new File(framesDir).listFiles((d, n) -> n.toLowerCase().endsWith(".png"));
+        File[] files = new File(framesDir).listFiles((d, n) -> n.toLowerCase().endsWith(".png") || n.toLowerCase().endsWith(".jpg"));
         if (files == null) {
             System.out.println("没有帧");
             return;

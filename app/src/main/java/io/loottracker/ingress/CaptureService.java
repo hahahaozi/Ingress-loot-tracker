@@ -646,7 +646,7 @@ public class CaptureService extends Service {
             ProbeState.get().setError("批量 OCR 失败：frames 目录不存在（先采集一些帧）");
             return;
         }
-        File[] all = dir.listFiles((d, name) -> name.endsWith(".png"));
+        File[] all = dir.listFiles((d, name) -> name.endsWith(".jpg") || name.endsWith(".png"));
         if (all == null || all.length == 0) {
             ProbeState.get().setError("批量 OCR 失败：目录里没有 PNG");
             return;
@@ -704,7 +704,7 @@ public class CaptureService extends Service {
                     File out = ocrDir();
                     if (out != null) {
                         String suffix = (roi == null || roi.isEmpty()) ? "" : ".roi";
-                        String baseName = png.getName().replaceAll("\\.png$", "") + suffix;
+                        String baseName = png.getName().replaceAll("\\.(png|jpg)$", "") + suffix;
                         writeText(new File(out, baseName + ".ocr.txt"), result.text);
                         writeItemsJson(out, baseName, result.text);
                     }
@@ -1331,8 +1331,8 @@ public class CaptureService extends Service {
             }
             File file = new File(dir, nextPngName(dir));
             fos = new FileOutputStream(file);
-            if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, fos)) {
-                throw new IllegalStateException("PNG 压缩失败");
+            if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 90, fos)) {
+                throw new IllegalStateException("JPEG 压缩失败");
             }
             fos.flush();
 
@@ -1412,10 +1412,10 @@ public class CaptureService extends Service {
 
     private static String nextPngName(File dir) {
         String stamp = new SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(new Date());
-        String name = "frame_" + stamp + ".png";
+        String name = "frame_" + stamp + ".jpg";
         int index = 1;
         while (new File(dir, name).exists() && index < 1000) {
-            name = "frame_" + stamp + "_" + index + ".png";
+            name = "frame_" + stamp + "_" + index + ".jpg";
             index++;
         }
         return name;

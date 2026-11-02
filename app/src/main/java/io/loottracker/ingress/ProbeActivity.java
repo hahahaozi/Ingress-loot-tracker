@@ -543,7 +543,7 @@ public class ProbeActivity extends Activity {
             }
         }
         if (target == null) {
-            File[] pngs = dir.listFiles((d, n) -> n.endsWith(".png"));
+            File[] pngs = dir.listFiles((d, n) -> n.endsWith(".png") || n.endsWith(".jpg"));
             if (pngs == null || pngs.length == 0) {
                 Toast.makeText(this, "没有 PNG 可用于校准", Toast.LENGTH_LONG).show();
                 return;

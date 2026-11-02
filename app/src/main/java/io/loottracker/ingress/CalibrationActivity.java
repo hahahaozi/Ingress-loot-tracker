@@ -143,7 +143,7 @@ public final class CalibrationActivity extends Activity {
         if (dir == null || !dir.isDirectory()) {
             return out;
         }
-        File[] pngs = dir.listFiles((d, n) -> n.toLowerCase().endsWith(".png"));
+        File[] pngs = dir.listFiles((d, n) -> n.toLowerCase().endsWith(".png") || n.toLowerCase().endsWith(".jpg"));
         if (pngs == null) {
             return out;
         }

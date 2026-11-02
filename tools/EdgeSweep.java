@@ -28,7 +28,7 @@ public final class EdgeSweep {
         GlyphTable table = GlyphTable.parse(new String(
                 Files.readAllBytes(new File(tableFile).toPath()), StandardCharsets.UTF_8));
 
-        File[] files = new File(framesDir).listFiles((d, n) -> n.toLowerCase().endsWith(".png"));
+        File[] files = new File(framesDir).listFiles((d, n) -> n.toLowerCase().endsWith(".png") || n.toLowerCase().endsWith(".jpg"));
         if (files == null) {
             System.out.println("没有帧");
             return;
