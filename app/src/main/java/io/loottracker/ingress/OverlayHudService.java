@@ -82,6 +82,14 @@ public class OverlayHudService extends Service {
     private int downParamsX;
     private int downParamsY;
     private boolean dragging;
+    /** 按下时刻（用于区分「点一下」和「按住拖」）。 */
+    private long downTimeMs;
+    /** 展开态：false = 只显示本次掉落（默认）；true = 累计 + 最近 3 次。 */
+    private boolean expanded;
+    /** HUD 位置记忆（进游戏后要能摆到不挡操作的位置，下次打开还在那儿）。 */
+    private static final String PREFS = "loot_hud";
+    private static final String KEY_X = "x";
+    private static final String KEY_Y = "y";
 
     private final Runnable longPressRunnable = new Runnable() {
         @Override
@@ -239,8 +247,10 @@ public class OverlayHudService extends Service {
                         | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
                 PixelFormat.TRANSLUCENT);
         params.gravity = Gravity.TOP | Gravity.START;
-        params.x = 24;
-        params.y = 200;
+        android.content.SharedPreferences prefs =
+                getSharedPreferences(PREFS, MODE_PRIVATE);
+        params.x = prefs.getInt(KEY_X, 24);
+        params.y = prefs.getInt(KEY_Y, 200);
         layoutParams = params;
 
         card.setOnTouchListener(new View.OnTouchListener() {
@@ -302,6 +312,7 @@ public class OverlayHudService extends Service {
                 downParamsX = layoutParams.x;
                 downParamsY = layoutParams.y;
                 dragging = false;
+                downTimeMs = SystemClock.elapsedRealtime();
                 mainHandler.removeCallbacks(longPressRunnable);
                 mainHandler.postDelayed(longPressRunnable, LONG_PRESS_MS);
                 return true;
@@ -319,6 +330,24 @@ public class OverlayHudService extends Service {
                 }
                 return true;
             case MotionEvent.ACTION_UP:
+                mainHandler.removeCallbacks(longPressRunnable);
+                if (dragging) {
+                    // 记住位置：进游戏后用户会把它拖到不挡 hack 按钮的地方
+                    try {
+                        getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                                .putInt(KEY_X, layoutParams.x)
+                                .putInt(KEY_Y, layoutParams.y)
+                                .apply();
+                    } catch (Throwable t) {
+                        Log.w(TAG, "save hud position failed", t);
+                    }
+                } else if (SystemClock.elapsedRealtime() - downTimeMs < LONG_PRESS_MS) {
+                    // 没拖动、也没按住到长按时长 → 当作「点一下」：展开/收起
+                    expanded = !expanded;
+                    Log.i(TAG, "hud tap -> expanded=" + expanded);
+                    updateHud();
+                }
+                return true;
             case MotionEvent.ACTION_CANCEL:
                 mainHandler.removeCallbacks(longPressRunnable);
                 return true;
@@ -366,6 +395,38 @@ public class OverlayHudService extends Service {
         if (toastMessage != null) {
             toast(toastMessage);
         }
+    }
+
+    /**
+     * 展开态内容：累计 + 最近 3 次。
+     *
+     * <p>只查 3 条记录 + 一次聚合，量很小，主线程可接受；展开/收起是低频动作。</p>
+     */
+    private void appendExpanded(StringBuilder sb) {
+        try {
+            LootDb db = LootDb.get(this);
+            LootDb.Stats st = db.stats();
+            sb.append("累计 ").append(st.records).append(" 次 · 原始 ").append(st.baseQty)
+                    .append(" 个 · 奖励 ").append(st.bonusQty).append(" 个\n");
+            java.util.List<HackRecord> recent = db.queryRecent(3);
+            if (recent.isEmpty()) {
+                sb.append("还没有记录\n");
+            } else {
+                for (HackRecord r : recent) {
+                    sb.append(r.timeHm()).append(' ')
+                            .append(r.failed ? "失败" : r.portalName)
+                            .append(" 原").append(r.baseQuantity())
+                            .append("/奖").append(r.bonusQuantity());
+                    if (r.mode == PanelParser.HackMode.DRONE) {
+                        sb.append(" 无人机");
+                    }
+                    sb.append('\n');
+                }
+            }
+        } catch (Throwable t) {
+            sb.append("读库失败\n");
+        }
+        sb.append("（点一下收起）\n");
     }
 
     private void updateLayout() {
@@ -441,17 +502,21 @@ public class OverlayHudService extends Service {
 
         ProbeState.Snapshot s = ProbeState.get().snapshot();
 
-        // ADR-017：HUD **只显示本次掉落明细**，不显示历史/累计，也不显示探针诊断指标。
-        // 位置在屏幕左上（x=24, y=200），OCR 区域从 y≈0.302 开始，所以 HUD 不会污染识别结果；
-        // 若以后改动 HUD 位置或高度，必须重新核对 PANEL_ROI_REGIONS。
-        String loot = ProbeState.get().lastLootSummary;
-        StringBuilder sb = new StringBuilder(192);
-        if (loot == null || loot.isEmpty()) {
-            sb.append("等待面板…\n");
+        // 收起态（默认）：ADR-017 的「只显示本次掉落明细」，一行都不多占。
+        // 展开态：点一下 HUD 展开成「累计 + 最近 3 次」，再点收起——游戏内看历史用这个，
+        // 不需要切出游戏（切出去 Ingress 会掉线重连，hack 就断了）。
+        StringBuilder sb = new StringBuilder(256);
+        if (expanded) {
+            appendExpanded(sb);
         } else {
-            sb.append(loot);
+            String loot = ProbeState.get().lastLootSummary;
+            if (loot == null || loot.isEmpty()) {
+                sb.append("等待面板…\n");
+            } else {
+                sb.append(loot);
+            }
+            sb.append("（点一下展开）\n");
         }
-        // 只保留一条抓屏状态：没在抓的时候用户需要知道「为什么没新数据」
         if (!s.capturing) {
             sb.append("（未抓屏）\n");
         }

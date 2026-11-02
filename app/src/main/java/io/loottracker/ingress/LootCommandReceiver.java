@@ -50,29 +50,73 @@ public final class LootCommandReceiver extends BroadcastReceiver {
         // OCR / 数据库操作可能几百毫秒，别占着广播回调线程
         new Thread(() -> {
             LootCommands.Callback cb = summary -> Log.i(TAG, "command " + auto + " → " + summary);
-            switch (auto.trim()) {
-                case "db_selftest":
-                    LootCommands.dbSelfTest(app, cb);
-                    break;
-                case "db_dump":
-                    LootCommands.dbDump(app, cb);
-                    break;
-                case "db_delete":
-                    LootCommands.dbDelete(app, id, cb);
-                    break;
-                case "ingest":
-                    LootCommands.ingest(app, cb);
-                    break;
-                case "export_csv":
-                    LootCommands.exportCsv(app, cb);
-                    break;
-                case "ocr_one":
-                    LootCommands.ocrOne(app, frame, roiSpec, cb);
-                    break;
-                default:
-                    Log.w(TAG, "未知广播命令: " + auto);
-                    break;
+            try {
+                switch (auto.trim()) {
+                    case "db_selftest":
+                        LootCommands.dbSelfTest(app, cb);
+                        break;
+                    case "db_dump":
+                        LootCommands.dbDump(app, cb);
+                        break;
+                    case "db_delete":
+                        LootCommands.dbDelete(app, id, cb);
+                        break;
+                    case "ingest":
+                        LootCommands.ingest(app, cb);
+                        break;
+                    case "export_csv":
+                        LootCommands.exportCsv(app, cb);
+                        break;
+                    case "ocr_one":
+                        LootCommands.ocrOne(app, frame, roiSpec, cb);
+                        break;
+                    case "hud_on":
+                        startHud(app, true, cb);
+                        break;
+                    case "hud_off":
+                        startHud(app, false, cb);
+                        break;
+                    default:
+                        Log.w(TAG, "未知广播命令: " + auto);
+                        break;
+                }
+            } catch (Throwable t) {
+                // 绝不能让一条命令把整个进程打崩（实测 startForegroundService 被系统拒绝时会 FATAL）
+                Log.e(TAG, "command " + auto + " 失败（已捕获，进程继续）", t);
+                if (cb != null) {
+                    cb.onResult("command " + auto + " 失败: " + t.getClass().getSimpleName());
+                }
             }
         }, "loot-cmd").start();
+    }
+
+    /**
+     * 开关悬浮窗。
+     *
+     * <p><b>限制</b>：Android 12+ 不允许从**后台**（广播就是后台）启动前台服务，
+     * 会抛 {@code ForegroundServiceStartNotAllowedException}。所以 {@code hud_on} 走广播时
+     * 只会在应用本身处于前台时成功；正常使用应当从 App 里点按钮启动悬浮窗。</p>
+     */
+    private static void startHud(Context app, boolean on, LootCommands.Callback cb) {
+        Intent intent = new Intent(app, OverlayHudService.class)
+                .setAction(on ? OverlayHudService.ACTION_START : OverlayHudService.ACTION_STOP);
+        if (on) {
+            try {
+                app.startForegroundService(intent);
+                if (cb != null) {
+                    cb.onResult("hud: 已请求启动悬浮窗");
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "hud_on 被系统拒绝（后台不允许启动前台服务）", t);
+                if (cb != null) {
+                    cb.onResult("hud_on 被拒绝：请从 App 界面里启动悬浮窗");
+                }
+            }
+        } else {
+            app.startService(intent);
+            if (cb != null) {
+                cb.onResult("hud: 已请求停止悬浮窗");
+            }
+        }
     }
 }
