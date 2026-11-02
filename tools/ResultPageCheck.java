@@ -57,10 +57,29 @@ public final class ResultPageCheck {
         check("普通面板不算结果页", !ResultPageReader.isResultPage("小区凉亭\nL7 x1 XMP 能量炮"), "ok");
 
         check("门等级 '4' → 4", ResultPageReader.parsePortalLevel("4") == 4, "ok");
-        check("门等级 '12' → 12", ResultPageReader.parsePortalLevel(" 12 ") == 12, "ok");
+        check("门等级 '8' → 8", ResultPageReader.parsePortalLevel(" 8 ") == 8, "ok");
+        check("门等级 '12' → -1（门只有 1–8）", ResultPageReader.parsePortalLevel("12") == -1, "ok");
         check("门等级 '114' → -1（超范围）", ResultPageReader.parsePortalLevel("114") == -1, "ok");
         check("门等级 'A' → -1", ResultPageReader.parsePortalLevel("A") == -1, "ok");
 
+        // 8) 颜色调色板：门界面数字的颜色 → 等级（样本是橙色 4）
+        int colorLevel = ResultPageReader.levelFromRegion(ps.argb, ps.w, ps.h, 0.00, 0.02, 0.20, 0.10);
+        check("门界面数字颜色判定 = 4", colorLevel == 4, "实际 " + colorLevel);
+        int noColor = ResultPageReader.levelFromRegion(gs.argb, gs.w, gs.h, 0.00, 0.02, 0.20, 0.10);
+        check("符阵页左上角判不出等级色", noColor <= 0, "实际 " + noColor);
+        // 调色板自检：每个参考色必须映射回自己
+        int[][] pal = {{207, 223, 62}, {214, 155, 51}, {213, 122, 64}, {214, 96, 59},
+                {167, 14, 51}, {203, 27, 108}, {149, 16, 205}, {69, 9, 202}};
+        boolean palOk = true;
+        for (int i = 0; i < pal.length; i++) {
+            int got = ResultPageReader.levelFromColor(pal[i][0], pal[i][1], pal[i][2]);
+            if (got != i + 1) {
+                palOk = false;
+                System.out.println("        调色板第 " + (i + 1) + " 个映射成了 " + got);
+            }
+        }
+        check("调色板 L1–L8 自映射", palOk, "ok");
+        check("白色不会被判成等级色", ResultPageReader.levelFromColor(240, 240, 240) == -1, "ok");
         System.out.println();
         if (failures == 0) {
             System.out.println("结果: PASS");

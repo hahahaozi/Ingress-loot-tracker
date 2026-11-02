@@ -191,7 +191,7 @@ public final class ResultPageReader {
         }
         try {
             int v = Integer.parseInt(m.group(1));
-            return v >= 1 && v <= 15 ? v : -1;
+            return v >= 1 && v <= 8 ? v : -1;
         } catch (NumberFormatException e) {
             return -1;
         }
@@ -205,4 +205,102 @@ public final class ResultPageReader {
             return -1;
         }
     }
-}
+
+    /**
+     * 门等级 / 物品等级的颜色（L1–L8），来自所有者提供的 {@code captures/color.jpg}：
+     * L1 黄绿 → L8 蓝紫。用**色度**（归一化 RGB）比较，避免亮度差异影响。
+     */
+    private static final int[][] LEVEL_RGB = {
+            {207, 223, 62},   // L1 黄绿
+            {214, 155, 51},   // L2 琥珀
+            {213, 122, 64},   // L3 橙
+            {214, 96, 59},    // L4 橙红
+            {167, 14, 51},    // L5 深红
+            {203, 27, 108},   // L6 洋红
+            {149, 16, 205},   // L7 紫
+            {69, 9, 202},     // L8 蓝紫
+    };
+
+    /** 色度距离超过这个值就认为「不是等级色」（比如界面上的白色文字）。 */
+    private static final double MAX_COLOR_DIST = 0.12;
+
+    /**
+     * 按颜色判定等级（1–8）。
+     *
+     * @return 匹配不上返回 -1
+     */
+    public static int levelFromColor(int r, int g, int b) {
+        int sum = r + g + b;
+        if (sum <= 0) {
+            return -1;
+        }
+        double nr = r / (double) sum;
+        double ng = g / (double) sum;
+        double nb = b / (double) sum;
+        int best = -1;
+        double bestD = Double.MAX_VALUE;
+        for (int i = 0; i < LEVEL_RGB.length; i++) {
+            int[] p = LEVEL_RGB[i];
+            int ps = p[0] + p[1] + p[2];
+            double pr = p[0] / (double) ps;
+            double pg = p[1] / (double) ps;
+            double pb = p[2] / (double) ps;
+            double d = Math.sqrt((nr - pr) * (nr - pr) + (ng - pg) * (ng - pg) + (nb - pb) * (nb - pb));
+            if (d < bestD) {
+                bestD = d;
+                best = i + 1;
+            }
+        }
+        return bestD <= MAX_COLOR_DIST ? best : -1;
+    }
+
+    /**
+     * 在整帧的某个矩形里（比例坐标）取「高饱和高亮像素」的平均色，按调色板判定等级。
+     *
+     * <p>这是门等级的**主判据**：门界面左上角的大号数字会被染成等级色（ADR-028 的补充），
+     * 比 OCR 数字更稳（数字可能被抗锯齿/遮挡读坏）。</p>
+     *
+     * @return 1–8；判不出返回 -1
+     */
+    public static int levelFromRegion(int[] argb, int width, int height,
+                                      double l, double t, double r, double b) {
+        if (argb == null || width <= 0 || height <= 0) {
+            return -1;
+        }
+        int x1 = Math.max(0, (int) (width * l));
+        int x2 = Math.min(width, (int) (width * r));
+        int y1 = Math.max(0, (int) (height * t));
+        int y2 = Math.min(height, (int) (height * b));
+        if (x2 <= x1 || y2 <= y1) {
+            return -1;
+        }
+        long sr = 0;
+        long sg = 0;
+        long sb = 0;
+        int n = 0;
+        for (int y = y1; y < y2; y++) {
+            int row = y * width;
+            for (int x = x1; x < x2; x++) {
+                int p = argb[row + x];
+                int rr = (p >> 16) & 0xFF;
+                int gg = (p >> 8) & 0xFF;
+                int bb = p & 0xFF;
+                int mx = Math.max(rr, Math.max(gg, bb));
+                int mn = Math.min(rr, Math.min(gg, bb));
+                if (mx < 110) {
+                    continue;
+                }
+                if (mx - mn < 40) {
+                    continue;   // 白/灰：不是等级色
+                }
+                sr += rr;
+                sg += gg;
+                sb += bb;
+                n++;
+            }
+        }
+        if (n < 20) {
+            return -1;
+        }
+        return levelFromColor((int) (sr / n), (int) (sg / n), (int) (sb / n));
+    }}
