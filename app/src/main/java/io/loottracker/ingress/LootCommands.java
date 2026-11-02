@@ -187,12 +187,18 @@ public final class LootCommands {
         return newest;
     }
 
+    /** 屏幕笔画提取：从 frames 目录最新一帧还原（界面按钮用）。 */
+    public static GlyphStrokeReader.Result readLatestStroke(Context context) {
+        return readStroke(context, null);
+    }
+
     /**
      * 屏幕笔画提取的真机入口：从一帧画符界面里还原「哪些节点被经过、连了哪些边」并识别。
      *
-     * <p>不给 {@code frameName} 时取 frames 目录里最新的一帧，方便「刚画完就识别」。</p>
+     * <p>不给 {@code frameName} 时取 frames 目录里最新的一帧，方便「刚画完就识别」。
+     * 结果同时写入 {@code probe/stroke.json}，并返回结构化结果供界面使用。</p>
      */
-    public static void readStroke(Context context, String frameName, Callback cb) {
+    public static GlyphStrokeReader.Result readStroke(Context context, String frameName) {
         File file;
         if (frameName == null || frameName.trim().isEmpty()) {
             file = latestFrame(context);
@@ -201,10 +207,8 @@ public final class LootCommands {
             file = dir == null ? null : new File(dir, frameName.trim());
         }
         if (file == null || !file.isFile()) {
-            if (cb != null) {
-                cb.onResult("stroke_read: 帧不存在");
-            }
-            return;
+            Log.w(TAG, "stroke_read: 帧不存在 " + frameName);
+            return null;
         }
         Bitmap bmp;
         try {
@@ -214,10 +218,8 @@ public final class LootCommands {
             bmp = null;
         }
         if (bmp == null) {
-            if (cb != null) {
-                cb.onResult("stroke_read: 解码失败");
-            }
-            return;
+            Log.w(TAG, "stroke_read: 解码失败 " + file.getName());
+            return null;
         }
         try {
             int w = bmp.getWidth();
@@ -268,11 +270,17 @@ public final class LootCommands {
                     .append(",\n  \"detail\": \"").append(r.detail).append("\"\n}\n");
             writeProbeFile(context, "stroke.json", sb.toString());
             Log.i(TAG, "stroke_read " + file.getName() + " -> " + r);
-            if (cb != null) {
-                cb.onResult("stroke_read: " + r);
-            }
+            return r;
         } finally {
             bmp.recycle();
+        }
+    }
+
+    /** 广播入口：跑一次并把一句话回执给调用方。 */
+    public static void readStroke(Context context, String frameName, Callback cb) {
+        GlyphStrokeReader.Result r = readStroke(context, frameName);
+        if (cb != null) {
+            cb.onResult("stroke_read: " + (r == null ? "帧不存在或解码失败" : r.toString()));
         }
     }
     public static void detectFrame(Context context, String frameName, Callback cb) {

@@ -112,7 +112,10 @@ public final class GlyphActivity extends Activity {
         fromFrame.setText("识别最近一帧的屏幕笔画");
         fromFrame.setOnClickListener(v -> {
             modeLine.setText("正在识别最近一帧（需先抓到画符界面）…");
-            LootCommands.readStroke(this, null, msg -> runOnUiThread(() -> modeLine.setText(msg)));
+            new Thread(() -> {
+                GlyphStrokeReader.Result r = LootCommands.readLatestStroke(GlyphActivity.this);
+                runOnUiThread(() -> showStrokeResult(r));
+            }, "glyph-stroke").start();
         });
         root.addView(fromFrame, marginTop(8));
 
@@ -151,9 +154,27 @@ public final class GlyphActivity extends Activity {
         }
     }
 
+    /** 展示「识别最近一帧」的结果：认出来就把该画符的形状画在板上，方便一眼核对。 */
+    private void showStrokeResult(GlyphStrokeReader.Result r) {
+        if (r == null) {
+            modeLine.setText("没有可识别的帧：先抓屏并切到画符界面，或检查 frames 目录");
+            return;
+        }
+        if (r.name == null) {
+            modeLine.setText("没认出来：" + (r.detail.isEmpty() ? "未知原因" : r.detail)
+                    + "\n被经过节点 " + r.visited + "，提取到 " + r.edges.size() + " 条边");
+            return;
+        }
+        modeLine.setText("识别结果：" + r.name + "（" + r.edges.size() + " 条边）");
+        String shape = table.shapeOf(r.name);
+        if (shape != null) {
+            practiceName = null;
+            board.setInteractive(false);
+            board.setShape(GlyphGrid.parseShape(shape));
+        }
+    }
     /** 读题库文件并解析。 */
-    private void loadTable() {
-        File file = tableFile();
+    private void loadTable() {        File file = tableFile();
         if (file == null || !file.isFile()) {
             status.setText("还没有题库文件。\n\n把 glyph-table.csv 放到：\n"
                     + (file == null ? "(外部目录不可用)" : file.getAbsolutePath())
