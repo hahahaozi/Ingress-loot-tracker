@@ -144,6 +144,71 @@ public final class LootCommands {
         }
     }
 
+    /**
+     * 对指定帧跑「画符界面检测」，输出结果 JSON（不落库、不开录）。
+     *
+     * <p>用途：自动采集的判据要在真机帧上验证。采集需要用户授权 MediaProjection，
+     * 没法自动化，所以用这条命令对已经落盘的帧跑检测器。</p>
+     */
+    public static void detectFrame(Context context, String frameName, Callback cb) {
+        if (frameName == null || frameName.trim().isEmpty()) {
+            if (cb != null) {
+                cb.onResult("detect_frame: 缺少 frame");
+            }
+            return;
+        }
+        File dir = CaptureService.framesDir(context);
+        File file = dir == null ? null : new File(dir, frameName.trim());
+        if (file == null || !file.isFile()) {
+            if (cb != null) {
+                cb.onResult("detect_frame: 帧不存在 " + frameName);
+            }
+            return;
+        }
+        Bitmap bmp;
+        try {
+            bmp = BitmapFactory.decodeFile(file.getAbsolutePath());
+        } catch (Throwable t) {
+            Log.e(TAG, "decode failed", t);
+            bmp = null;
+        }
+        if (bmp == null) {
+            if (cb != null) {
+                cb.onResult("detect_frame: 解码失败");
+            }
+            return;
+        }
+        try {
+            int w = bmp.getWidth();
+            int h = bmp.getHeight();
+            final int step = 4;
+            int w2 = Math.max(1, w / step);
+            int h2 = Math.max(1, h / step);
+            // 一次性取全图再抽样：Bitmap.getPixel 逐像素调用要几秒，getPixels 是毫秒级
+            int[] full = new int[w * h];
+            bmp.getPixels(full, 0, w, 0, 0, w, h);
+            int[] argb = new int[w2 * h2];
+            for (int y = 0; y < h2; y++) {
+                int srcRow = Math.min(h - 1, y * step) * w;
+                for (int x = 0; x < w2; x++) {
+                    argb[y * w2 + x] = full[srcRow + Math.min(w - 1, x * step)];
+                }
+            }
+            GlyphDetector.Result r = GlyphDetector.detect(argb, w2, h2);
+            String json = "{\n  \"frame\": \"" + frameName + "\",\n  \"found\": " + r.found
+                    + ",\n  \"blobs\": " + r.blobs + ",\n  \"matched\": " + r.matched
+                    + ",\n  \"score\": " + String.format(java.util.Locale.US, "%.3f", r.score)
+                    + ",\n  \"detail\": \"" + r.detail + "\"\n}\n";
+            writeProbeFile(context, "detect.json", json);
+            Log.i(TAG, "detect_frame " + frameName + " -> " + r);
+            if (cb != null) {
+                cb.onResult("detect_frame: " + r);
+            }
+        } finally {
+            bmp.recycle();
+        }
+    }
+
     /** 导出 CSV。 */
     public static void exportCsv(Context context, Callback cb) {
         try {

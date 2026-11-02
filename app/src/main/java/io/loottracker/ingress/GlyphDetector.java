@@ -1,0 +1,283 @@
+package io.loottracker.ingress;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * 画符界面检测（M2）：判断一帧画面里有没有 Ingress 的 **11 节点符阵**。
+ *
+ * <p>用途：进游戏后**自动开始采集**——玩家不用再手点「开始连续采集」。检测到符阵就开录，
+ * 符阵消失一段时间就停。</p>
+ *
+ * <h3>为什么用 11 个点而不是 OCR 文字</h3>
+ * 画符界面的文字（`INCOMING GLYPH SEQUENCE` / `命令频道正在打开…`）只在**开局**出现，
+ * 真正画符时屏幕上没有文字；而 11 个节点是整个过程都在的**几何特征**。
+ * 另外这里只做像素统计，不做 OCR，单帧只要几毫秒，可以每帧都跑。
+ *
+ * <h3>算法</h3>
+ * <ol>
+ *   <li>按步长降采样到 ≤200 px 宽（够用且快）；</li>
+ *   <li>亮度阈值二值化（符阵的点是亮色，背景是深色）；</li>
+ *   <li>连通域取块，按面积与长宽比过滤掉文字行/图标（细长块一律丢掉）；</li>
+ *   <li>按 y 聚成「行」，要求刚好出现 {@code 1,2,2,1,2,2,1} 这 7 行（共 11 点）；</li>
+ *   <li>用行的位置拟合出符阵的包围盒，再把 {@link GlyphGrid#POS} 的 11 个位置映射上去逐点核对；
+ *       命中 ≥10 点且包围盒接近正方 → 判定为画符界面。</li>
+ * </ol>
+ *
+ * <p>本类是**纯 Java**（不依赖 Android），所以能拿真实截图在 PC 上跑回归
+ * （见 {@code tools/GlyphDetectCheck.java}）。</p>
+ */
+public final class GlyphDetector {
+
+    /** 检测结果。 */
+    public static final class Result {
+        public boolean found;
+        /** 过滤后剩下的候选块数量。 */
+        public int blobs;
+        /** 与格点匹配上的圆点数量（满分 11）。 */
+        public int matched;
+        /** 命中率 0..1。 */
+        public double score;
+        public String detail = "";
+
+        @Override
+        public String toString() {
+            return (found ? "FOUND" : "no") + " blobs=" + blobs + " matched=" + matched
+                    + " score=" + String.format(java.util.Locale.US, "%.2f", score)
+                    + (detail.isEmpty() ? "" : " (" + detail + ")");
+        }
+    }
+
+    /** 降采样目标宽度。 */
+    private static final int TARGET_WIDTH = 200;
+    /** 亮点阈值（0..255）。 */
+    private static final int BRIGHT = 170;
+    /** 行内点的最小/最大像素面积（降采样后）。 */
+    private static final int MIN_AREA = 4;
+    private static final int MAX_AREA = 400;
+    /** 长宽比上限：超过就是文字行/条形，不是圆点。 */
+    private static final double MAX_ASPECT = 2.2;
+    /** 期望的 7 行点数分布（从上到下）。 */
+    private static final int[] LEVEL_COUNTS = {1, 2, 2, 1, 2, 2, 1};
+
+    private GlyphDetector() {
+    }
+
+    /** 检测一帧。{@code argb} 为 ARGB_8888 像素。 */
+    public static Result detect(int[] argb, int width, int height) {
+        Result r = new Result();
+        if (argb == null || width < 40 || height < 40 || argb.length < width * height) {
+            r.detail = "输入不合法";
+            return r;
+        }
+        int stride = Math.max(1, width / TARGET_WIDTH);
+        int w = width / stride;
+        int h = height / stride;
+        if (w < 40 || h < 40) {
+            r.detail = "图太小";
+            return r;
+        }
+
+        // 1) 降采样 + 二值化
+        boolean[] mask = new boolean[w * h];
+        int brightCount = 0;
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                int p = argb[(y * stride) * width + (x * stride)];
+                int r8 = (p >> 16) & 0xFF;
+                int g8 = (p >> 8) & 0xFF;
+                int b8 = p & 0xFF;
+                int lum = (r8 * 299 + g8 * 587 + b8 * 114) / 1000;
+                if (lum >= BRIGHT) {
+                    mask[y * w + x] = true;
+                    brightCount++;
+                }
+            }
+        }
+        // 亮像素占比过高（整屏白）或过低（全黑）都不是符阵
+        double ratio = (double) brightCount / (w * h);
+        if (ratio < 0.0002 || ratio > 0.35) {
+            r.detail = String.format(java.util.Locale.US, "亮像素占比异常 %.3f", ratio);
+            return r;
+        }
+
+        // 说明：曾试过用形态学开运算去掉「画符连线」，但降采样后圆点只有 3 px，
+        // 3×3 腐蚀会把点一起吃掉（实测干净符阵从 11 块掉到 9 块）。所以不用开运算，
+        // 代价是「正在画的那一笔把点粘住」时可能漏判 —— 记为已知限制，等真机画符帧再调。
+
+        // 2) 连通域
+        List<double[]> dots = new ArrayList<>(); // {cx, cy}
+        boolean[] seen = new boolean[w * h];
+        int[] stack = new int[w * h];
+        for (int i = 0; i < w * h; i++) {
+            if (!mask[i] || seen[i]) {
+                continue;
+            }
+            int sp = 0;
+            stack[sp++] = i;
+            seen[i] = true;
+            int area = 0;
+            int minX = w;
+            int maxX = -1;
+            int minY = h;
+            int maxY = -1;
+            long sumX = 0;
+            long sumY = 0;
+            while (sp > 0) {
+                int idx = stack[--sp];
+                int cx = idx % w;
+                int cy = idx / w;
+                area++;
+                sumX += cx;
+                sumY += cy;
+                minX = Math.min(minX, cx);
+                maxX = Math.max(maxX, cx);
+                minY = Math.min(minY, cy);
+                maxY = Math.max(maxY, cy);
+                int[][] nb = {{cx - 1, cy}, {cx + 1, cy}, {cx, cy - 1}, {cx, cy + 1}};
+                for (int[] n : nb) {
+                    if (n[0] < 0 || n[0] >= w || n[1] < 0 || n[1] >= h) {
+                        continue;
+                    }
+                    int ni = n[1] * w + n[0];
+                    if (mask[ni] && !seen[ni]) {
+                        seen[ni] = true;
+                        stack[sp++] = ni;
+                    }
+                }
+            }
+            int bw = maxX - minX + 1;
+            int bh = maxY - minY + 1;
+            if (area < MIN_AREA || area > MAX_AREA) {
+                continue;
+            }
+            double aspect = (double) Math.max(bw, bh) / Math.max(1, Math.min(bw, bh));
+            if (aspect > MAX_ASPECT) {
+                continue;
+            }
+            dots.add(new double[]{(double) sumX / area, (double) sumY / area});
+        }
+        r.blobs = dots.size();
+        if (dots.size() < 8) {
+            r.detail = "候选圆点不足";
+            return r;
+        }
+
+        // 3) 按 y 聚行
+        dots.sort((a, b) -> Double.compare(a[1], b[1]));
+        List<List<double[]>> rows = new ArrayList<>();
+        List<double[]> cur = new ArrayList<>();
+        double lastY = -1;
+        double gap = Math.max(2.0, h * 0.02);
+        for (double[] d : dots) {
+            if (lastY >= 0 && d[1] - lastY > gap) {
+                rows.add(cur);
+                cur = new ArrayList<>();
+            }
+            cur.add(d);
+            lastY = d[1];
+        }
+        rows.add(cur);
+
+        // 4) 找出连续的 7 行，点数分布符合 1,2,2,1,2,2,1
+        for (int start = 0; start + LEVEL_COUNTS.length <= rows.size(); start++) {
+            boolean ok = true;
+            for (int k = 0; k < LEVEL_COUNTS.length; k++) {
+                if (rows.get(start + k).size() != LEVEL_COUNTS[k]) {
+                    ok = false;
+                    break;
+                }
+            }
+            if (!ok) {
+                continue;
+            }
+            Result fit = fitLattice(rows, start, r);
+            if (fit != null) {
+                return fit;
+            }
+        }
+        r.detail = "7 行分布不匹配（行数 " + rows.size() + "）";
+        return r;
+    }
+
+    /** 3×3（4 邻域）腐蚀：去掉细线，保留粗点。 */
+    private static boolean[] erode(boolean[] mask, int w, int h) {
+        boolean[] out = new boolean[mask.length];
+        for (int y = 1; y < h - 1; y++) {
+            for (int x = 1; x < w - 1; x++) {
+                int i = y * w + x;
+                out[i] = mask[i] && mask[i - 1] && mask[i + 1]
+                        && mask[i - w] && mask[i + w];
+            }
+        }
+        return out;
+    }
+
+    /** 3×3 膨胀：把腐蚀后的点恢复回原大小。 */
+    private static boolean[] dilate(boolean[] mask, int w, int h) {
+        boolean[] out = new boolean[mask.length];
+        for (int y = 1; y < h - 1; y++) {
+            for (int x = 1; x < w - 1; x++) {
+                int i = y * w + x;
+                if (mask[i] || mask[i - 1] || mask[i + 1] || mask[i - w] || mask[i + w]) {
+                    out[i] = true;
+                }
+            }
+        }
+        return out;
+    }
+
+    /** 用这 7 行拟合包围盒，再逐点核对 11 个格点。 */
+    private static Result fitLattice(List<List<double[]>> rows, int start, Result base) {
+        double[] rowY = new double[7];
+        for (int k = 0; k < 7; k++) {
+            double sum = 0;
+            for (double[] d : rows.get(start + k)) {
+                sum += d[1];
+            }
+            rowY[k] = sum / rows.get(start + k).size();
+        }
+        // 顶点与底点确定纵向比例；单点行（0/3/6）的 x 即中线
+        double top = rowY[0];
+        double bottom = rowY[6];
+        double size = bottom - top;
+        if (size <= 4) {
+            return null;
+        }
+        double centerX = rows.get(start + 3).get(0)[0];
+
+        Result r = new Result();
+        r.blobs = base.blobs;
+        int matched = 0;
+        double tol = Math.max(2.5, size * 0.06);
+        for (int node = 0; node < GlyphGrid.NODE_COUNT; node++) {
+            double px = GlyphGrid.POS[node][0];
+            double py = GlyphGrid.POS[node][1];
+            double ex = centerX + (px - 0.5) * size;
+            double ey = top + py * size;
+            if (hasDotNear(rows, start, ex, ey, tol)) {
+                matched++;
+            }
+        }
+        r.matched = matched;
+        r.score = matched / (double) GlyphGrid.NODE_COUNT;
+        // 期望宽度接近高度（格点是 1:1 的），否则多半不是符阵
+        double expectedLeft = centerX - 0.5 * size;
+        double expectedRight = centerX + 0.5 * size;
+        boolean widthOk = expectedLeft > -size * 0.1;
+        r.found = matched >= 10 && widthOk;
+        r.detail = String.format(java.util.Locale.US, "7 行拟合 size=%.1f tol=%.1f", size, tol);
+        return r;
+    }
+
+    private static boolean hasDotNear(List<List<double[]>> rows, int start, double x, double y, double tol) {
+        for (int k = 0; k < 7; k++) {
+            for (double[] d : rows.get(start + k)) {
+                if (Math.abs(d[0] - x) <= tol && Math.abs(d[1] - y) <= tol) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+}

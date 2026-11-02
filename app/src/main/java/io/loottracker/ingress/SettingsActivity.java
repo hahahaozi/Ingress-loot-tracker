@@ -72,6 +72,15 @@ public final class SettingsActivity extends Activity {
         save.setOnClickListener(v -> saveAll());
         root.addView(save, marginTop(16));
 
+        // 自动采集：检测到画符界面（11 节点符阵）就开录，进游戏不用再切回来点按钮
+        android.widget.CheckBox auto = new android.widget.CheckBox(this);
+        auto.setText("检测到画符界面时自动开始采集");
+        auto.setChecked(SettingsPrefs.autoRecordOnGlyph(this));
+        auto.setOnCheckedChangeListener((v, checked) -> {
+            SettingsPrefs.setAutoRecordOnGlyph(this, checked);
+            Log.i(TAG, "auto_record_on_glyph=" + checked);
+        });
+        root.addView(auto, marginTop(12));
         Button reset = new Button(this);
         reset.setText("恢复默认值");
         reset.setOnClickListener(v -> {

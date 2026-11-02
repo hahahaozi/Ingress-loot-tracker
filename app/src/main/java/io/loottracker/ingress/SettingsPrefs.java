@@ -20,6 +20,7 @@ public final class SettingsPrefs {
     private static final String KEY_SESSION_GAP = "session_gap_ms";
     private static final String KEY_HUD_MAX_ITEMS = "hud_max_items";
     private static final String KEY_RETENTION_DAYS = "retention_days";
+    private static final String KEY_AUTO_RECORD_GLYPH = "auto_record_on_glyph";
 
     /** 默认值与 {@link HackGrouper.Options#DEFAULTS} 保持一致。 */
     public static final int DEFAULT_CLUSTER_GAP_MS = 3000;
@@ -73,6 +74,19 @@ public final class SettingsPrefs {
 
     public static void setRetentionDays(Context context, int days) {
         prefs(context).edit().putInt(KEY_RETENTION_DAYS, clamp(days, 0, 3650)).apply();
+    }
+
+    /**
+     * 检测到画符界面（11 节点符阵）时**自动开始采集**，不用手点。
+     *
+     * <p>默认开：这是「进游戏就能用」的关键——否则每次 hack 前都要切回 App 点一下。</p>
+     */
+    public static boolean autoRecordOnGlyph(Context context) {
+        return prefs(context).getBoolean(KEY_AUTO_RECORD_GLYPH, true);
+    }
+
+    public static void setAutoRecordOnGlyph(Context context, boolean on) {
+        prefs(context).edit().putBoolean(KEY_AUTO_RECORD_GLYPH, on).apply();
     }
 
     /** 还原全部默认值（不动 ROI 校准）。 */

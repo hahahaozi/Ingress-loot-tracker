@@ -431,6 +431,20 @@ public class CaptureService extends Service {
         Log.i(TAG, "record started: interval=" + interval + "ms maxFrames=" + max);
     }
 
+    /** 用默认参数开始录制（自动采集走这里，不经过 Intent）。 */
+    private void startRecordingInternal() {
+        recordIntervalMs = DEFAULT_RECORD_INTERVAL_MS;
+        recordMaxFrames = DEFAULT_RECORD_MAX_FRAMES;
+        recordedFrames = 0;
+        lastRecordMs = 0L;
+        recordSaveInFlight = false;
+        recording = true;
+        ProbeState state = ProbeState.get();
+        state.recording = true;
+        state.recordedFrames = 0;
+        state.notifyChanged();
+    }
+
     private void handleRecordStop() {
         if (!recording) {
             return;
@@ -443,9 +457,78 @@ public class CaptureService extends Service {
         Log.i(TAG, "record stopped: frames=" + recordedFrames);
     }
 
+    /** 自动采集：检测到符阵超过这么久没再出现就停录（毫秒）。 */
+    private static final long AUTO_STOP_AFTER_MS = 8000L;
+    /** 自动采集：检测节流（毫秒）——每帧都跑没必要，400ms 足够。 */
+    private static final long AUTO_DETECT_INTERVAL_MS = 400L;
+
+    /** 当前录制是不是「自动开的」（决定到点能不能自动停）。 */
+    private boolean autoRecordActive;
+    /** 最近一次检测到符阵的时刻。 */
+    private long lastGlyphSeenMs;
+    /** 最近一次跑检测的时刻（节流用）。 */
+    private long lastDetectMs;
+
     /**
-     * 抓屏线程上每帧调用一次：到点就把当前帧丢给 IO 线程落盘。
+     * 自动采集：画符界面出现就开录，消失 8 秒就停（M2）。
      *
+     * <p>为什么要它：玩家进游戏后不该再切出来点「开始连续采集」——切换会让 Ingress 掉线重连。
+     * 判据是 **11 节点符阵**（{@link GlyphDetector}），每 400ms 抽一帧算，开销可以忽略。</p>
+     *
+     * <p>注意：这里只**开始/停止录制**，不碰 MediaProjection（授权仍然只能由用户点一次）。</p>
+     */
+    private void maybeAutoRecord(ByteBuffer buffer, int width, int height,
+                                 int rowStride, int pixelStride, long nowMs) {
+        if (!SettingsPrefs.autoRecordOnGlyph(this)) {
+            return;
+        }
+        if (nowMs - lastDetectMs < AUTO_DETECT_INTERVAL_MS) {
+            return;
+        }
+        lastDetectMs = nowMs;
+        GlyphDetector.Result res;
+        try {
+            // 1/4 采样：316×695 左右，检测器内部还会再降一次
+            final int step = 4;
+            int w2 = Math.max(1, width / step);
+            int h2 = Math.max(1, height / step);
+            int[] argb = new int[w2 * h2];
+            int limit = buffer.limit();
+            for (int y = 0; y < h2; y++) {
+                int rowBase = (y * step) * rowStride;
+                for (int x = 0; x < w2; x++) {
+                    int off = rowBase + (x * step) * pixelStride;
+                    if (off < 0 || off + 2 >= limit) {
+                        continue;
+                    }
+                    int r = buffer.get(off) & 0xFF;
+                    int g = buffer.get(off + 1) & 0xFF;
+                    int b = buffer.get(off + 2) & 0xFF;
+                    argb[y * w2 + x] = 0xFF000000 | (r << 16) | (g << 8) | b;
+                }
+            }
+            res = GlyphDetector.detect(argb, w2, h2);
+        } catch (Throwable t) {
+            Log.w(TAG, "glyph detect failed", t);
+            return;
+        }
+        if (res.found) {
+            lastGlyphSeenMs = nowMs;
+            if (!recording) {
+                autoRecordActive = true;
+                startRecordingInternal();
+                Log.i(TAG, "auto-record START " + res);
+            }
+        } else if (recording && autoRecordActive
+                && lastGlyphSeenMs > 0 && nowMs - lastGlyphSeenMs > AUTO_STOP_AFTER_MS) {
+            Log.i(TAG, "auto-record STOP (glyph gone " + (nowMs - lastGlyphSeenMs) + "ms)");
+            autoRecordActive = false;
+            handleRecordStop();
+        }
+    }
+
+    /**
+     * 抓屏线程上每帧调用一次：到点就把当前帧丢给 IO 线程落盘。     *
      * <p>用「单槽在飞标志」而不是队列：PNG 压缩如果赶不上节拍，就直接丢这一拍
      * （日志里体现在帧数增长慢于节拍），绝不把任务堆起来。</p>
      */
@@ -1080,6 +1163,7 @@ public class CaptureService extends Service {
 
             FrameStats stats = analyzeFrame(buffer, width, height, rowStride, pixelStride);
             cacheLatestFrame(buffer, rowStride, pixelStride, width, height);
+            maybeAutoRecord(buffer, width, height, rowStride, pixelStride, nowMs);
 
             framesProcessed++;
             fpsWindowFrames++;

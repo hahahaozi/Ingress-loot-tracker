@@ -76,6 +76,17 @@ public final class LootCommandReceiver extends BroadcastReceiver {
                     case "hud_off":
                         startHud(app, false, cb);
                         break;
+                    case "auto_record":
+                        // -e on false 关掉；缺省 = 开
+                        boolean on = !"false".equalsIgnoreCase(intent.getStringExtra("on"));
+                        SettingsPrefs.setAutoRecordOnGlyph(app, on);
+                        if (cb != null) {
+                            cb.onResult("auto_record: " + on);
+                        }
+                        break;
+                    case "detect_frame":
+                        LootCommands.detectFrame(app, frame, cb);
+                        break;
                     default:
                         Log.w(TAG, "未知广播命令: " + auto);
                         break;
