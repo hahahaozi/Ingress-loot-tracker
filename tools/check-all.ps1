@@ -54,6 +54,12 @@ Run-Check '画符识别机制（几何 / 边集）' 'GlyphCheck' @()
 Run-Check '画符全量准确性（142 个画符）' 'GlyphAccuracy' @('captures/glyph-data')
 Run-Check '符阵检测（正负样本）' 'GlyphDetectCheck' @('captures/detect-samples')
 Run-Check '矩阵配置不变量（16 项）' 'MatrixCheck' @()
+# 合成端到端：需要本地题库（不入库，没有就跳过）
+if (Test-Path 'captures/glyph-data/glyph_line.csv') {
+    Run-Check '笔画识别合成端到端（142 个画符）' 'StrokeSynthCheck' @('captures/glyph-data', 'captures/synth-glyph')
+} else {
+    Write-Host '  SKIP  笔画识别合成端到端（缺 captures/glyph-data）' -ForegroundColor Yellow
+}
 
 Write-Host "`n== 汇总 ==" -ForegroundColor Cyan
 $failed = $results | Where-Object { -not $_.Ok }
