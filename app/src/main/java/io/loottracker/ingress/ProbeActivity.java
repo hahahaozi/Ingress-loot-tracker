@@ -33,6 +33,7 @@ import android.widget.Toast;
 import java.io.File;
 import java.text.SimpleDateFormat;
 import java.util.Date;
+import java.util.List;
 import java.util.Locale;
 
 /**
@@ -458,6 +459,8 @@ public class ProbeActivity extends Activity {
             stopOverlay();
         } else if ("db_delete".equals(auto)) {
             runDbDelete(intent.getStringExtra("id"));
+        } else if ("ocr_one".equals(auto)) {
+            runOcrOne(intent);
         } else if ("export_csv".equals(auto)) {
             runExportCsv();
         } else if ("calibrate_roi".equals(auto)) {
@@ -474,22 +477,9 @@ public class ProbeActivity extends Activity {
      */
     private void runDbSelfTest() {
         Log.i(TAG, "auto: db_selftest");
-        new Thread(() -> {
-            String report;
-            boolean pass = false;
-            try {
-                report = LootDbSelfTest.run(getApplicationContext());
-                pass = report.contains("\"pass\": true");
-            } catch (Throwable t) {
-                Log.e(TAG, "db selftest failed", t);
-                report = "{\"pass\": false, \"error\": \"" + t.getClass().getSimpleName() + "\"}";
-            }
-            writeProbeFile("db-selftest.json", report);
-            final boolean ok = pass;
-            runOnUiThread(() -> Toast.makeText(this,
-                    ok ? "数据库自检通过" : "数据库自检失败，见 db-selftest.json",
-                    Toast.LENGTH_LONG).show());
-        }, "db-selftest").start();
+        // 实现在 LootCommands：广播通道与意图通道共用一份，避免两处逻辑漂移
+        new Thread(() -> LootCommands.dbSelfTest(getApplicationContext(),
+                summary -> Log.i(TAG, summary)), "db-selftest").start();
     }
 
     /**
@@ -498,73 +488,36 @@ public class ProbeActivity extends Activity {
      * <p>用途：改了归组规则后不用重跑 OCR（388 帧重识别要好几分钟），直接 re-ingest 即可。</p>
      */
     private void runIngest() {
-        File frames = CaptureService.framesDir(this);
-        File ocr = frames == null ? null : new File(frames, "ocr");
-        if (ocr == null || !ocr.isDirectory()) {
-            Toast.makeText(this, "还没有 OCR 结果（先跑 ocr_all）", Toast.LENGTH_LONG).show();
-            return;
-        }
-        Log.i(TAG, "auto: ingest " + ocr.getAbsolutePath());
-        new Thread(() -> {
-            String report;
-            try {
-                HackIngest.Summary s = HackIngest.ingest(ocr, LootDb.get(getApplicationContext()),
-                        SettingsPrefs.groupingOptions(ProbeActivity.this),
-                        SettingsPrefs.hudMaxItems(ProbeActivity.this));
-                report = s.toJson();
-                Log.i(TAG, "ingest: " + s.brief());
-            } catch (Throwable t) {
-                Log.e(TAG, "ingest failed", t);
-                report = "{\"error\": \"" + t.getClass().getSimpleName() + "\"}";
-            }
-            writeProbeFile("ingest.json", report);
-            runOnUiThread(() -> Toast.makeText(this, "归组落库完成，见 ingest.json",
-                    Toast.LENGTH_LONG).show());
-        }, "loot-ingest").start();
+        Log.i(TAG, "auto: ingest");
+        new Thread(() -> LootCommands.ingest(getApplicationContext(),
+                summary -> Log.i(TAG, summary)), "loot-ingest").start();
+    }
+
+    /**
+     * 自动动作 {@code ocr_one}：用指定 ROI 识别**单帧**并输出结构化结果，**不落库**。
+     *
+     * <p>用途：换 ROI / 换机型的鲁棒性回归——同一帧用不同 roiSpec 跑一遍、比较识别到的物品数，
+     * 而不会污染数据库（{@code ocr_batch} 跑完会自动触发归组落库）。</p>
+     *
+     * <p>参数：{@code -e frame <png>}（必填）、{@code -e roiSpec "l,t,r,b;..."}（可选，缺省用当前生效 ROI）。</p>
+     */
+    private void runOcrOne(Intent intent) {
+        Log.i(TAG, "auto: ocr_one");
+        LootCommands.ocrOne(this, intent.getStringExtra("frame"),
+                intent.getStringExtra(EXTRA_AUTO_ROI_SPEC),
+                summary -> Log.i(TAG, summary));
     }
 
     /** 自动动作 {@code export_csv}：导出 CSV 到 {@code files/exports/}（不需要界面）。 */
     private void runExportCsv() {
         Log.i(TAG, "auto: export_csv");
-        new Thread(() -> {
-            String result;
-            try {
-                LootDb db = LootDb.get(getApplicationContext());
-                java.util.List<HackRecord> all = db.queryAll();
-                String csv = CsvExporter.toCsv(all);
-                File base = getExternalFilesDir(null);
-                if (base == null) {
-                    throw new java.io.IOException("外部文件目录不可用");
-                }
-                File dir = new File(base, "exports");
-                if (!dir.isDirectory() && !dir.mkdirs()) {
-                    throw new java.io.IOException("无法创建导出目录");
-                }
-                File out = new File(dir, CsvExporter.fileName(System.currentTimeMillis()));
-                try (java.io.FileOutputStream fos = new java.io.FileOutputStream(out)) {
-                    fos.write(csv.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-                }
-                result = "{\"ok\": true, \"path\": " + q(out.getAbsolutePath())
-                        + ", \"records\": " + all.size() + ", \"bytes\": " + out.length() + "}";
-            } catch (Throwable t) {
-                Log.e(TAG, "export csv failed", t);
-                result = "{\"ok\": false, \"error\": " + q(t.getClass().getSimpleName()) + "}";
-            }
-            writeProbeFile("export.json", result);
-            Log.i(TAG, "export_csv: " + result);
-        }, "csv-export").start();
+        new Thread(() -> LootCommands.exportCsv(getApplicationContext(),
+                summary -> Log.i(TAG, summary)), "csv-export").start();
     }
 
     /** 自动动作 {@code db_delete}：按 record_id 删除一条记录（误录清理 / 测试用）。 */
     private void runDbDelete(String id) {
-        if (id == null || id.trim().isEmpty()) {
-            Toast.makeText(this, "缺少 -e id <record_id>", Toast.LENGTH_LONG).show();
-            return;
-        }
-        boolean ok = LootDb.get(this).deleteRecord(id.trim());
-        Log.i(TAG, "db_delete " + id + " -> " + ok);
-        Toast.makeText(this, ok ? "已删除 " + id.trim() : "删除失败（记录不存在？）",
-                Toast.LENGTH_LONG).show();
+        LootCommands.dbDelete(this, id, summary -> Log.i(TAG, summary));
     }
 
     /**
@@ -720,52 +673,13 @@ public class ProbeActivity extends Activity {
      */
     private void runDbDump() {
         Log.i(TAG, "auto: db_dump");
-        new Thread(() -> {
-            String json;
-            try {
-                LootDb db = LootDb.get(getApplicationContext());
-                LootDb.Stats st = db.stats();
-                java.util.List<HackRecord> list = db.queryRecent(200);
-                StringBuilder sb = new StringBuilder(4096);
-                sb.append("{\n  \"stats\": {\"records\": ").append(st.records)
-                        .append(", \"hacks\": ").append(st.hacks())
-                        .append(", \"failed\": ").append(st.failed)
-                        .append(", \"drops\": ").append(st.drops)
-                        .append(", \"drones\": ").append(st.drones)
-                        .append(", \"baseQty\": ").append(st.baseQty)
-                        .append(", \"bonusQty\": ").append(st.bonusQty)
-                        .append("},\n  \"records\": [\n");
-                for (int i = 0; i < list.size(); i++) {
-                    sb.append("    ").append(list.get(i).toJson())
-                            .append(i == list.size() - 1 ? "\n" : ",\n");
-                }
-                sb.append("  ]\n}\n");
-                json = sb.toString();
-            } catch (Throwable t) {
-                Log.e(TAG, "db dump failed", t);
-                json = "{\"error\": \"" + t.getClass().getSimpleName() + "\"}";
-            }
-            writeProbeFile("records.json", json);
-            runOnUiThread(() -> Toast.makeText(this, "记录已导出 records.json",
-                    Toast.LENGTH_SHORT).show());
-        }, "db-dump").start();
+        new Thread(() -> LootCommands.dbDump(getApplicationContext(),
+                summary -> Log.i(TAG, summary)), "db-dump").start();
     }
 
-    /** 把文本写到 {@code probe/} 目录，供 adb pull。 */    private void writeProbeFile(String name, String content) {
-        try {
-            File dir = ProbeReport.probeDir(this);
-            if (dir == null) {
-                Log.w(TAG, "probe 目录不可用，写 " + name + " 失败");
-                return;
-            }
-            File out = new File(dir, name);
-            try (java.io.FileOutputStream fos = new java.io.FileOutputStream(out)) {
-                fos.write(content.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-            }
-            Log.i(TAG, "wrote " + out.getAbsolutePath());
-        } catch (Throwable t) {
-            Log.e(TAG, "写 " + name + " 失败", t);
-        }
+    /** 把文本写到 {@code probe/} 目录，供 adb pull（实现在 {@link LootCommands}）。 */
+    private void writeProbeFile(String name, String content) {
+        LootCommands.writeProbeFile(this, name, content);
     }
 
     /** 开始/停止连续采集：0.5 s 一帧，最多 {@link CaptureService#DEFAULT_RECORD_MAX_FRAMES} 帧。 */

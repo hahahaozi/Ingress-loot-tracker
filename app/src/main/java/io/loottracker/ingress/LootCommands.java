@@ -1,0 +1,286 @@
+package io.loottracker.ingress;
+
+import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.util.Log;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+
+/**
+ * 无界面的 adb 命令实现（**不依赖 Activity 生命周期**）。
+ *
+ * <p><b>为什么要有这个类</b>：这些命令原先写在 {@link ProbeActivity} 的自动化分支里，
+ * 只能在 Activity 的 {@code onCreate}/{@code onNewIntent} 时被分发。实测遇到过
+ * 「屏幕 Dozing 时 {@code am start} 只把任务提到前台、intent 没送到 onNewIntent」，
+ * 当时只能用 {@code am force-stop} 冷启动绕过——而 force-stop 会**杀掉正在跑的抓屏服务**，
+ * 在真实采集时等于把人家的录制打断了。</p>
+ *
+ * <p>所以把逻辑抽到这里，由 {@link LootCommandReceiver}（广播）与 {@link ProbeActivity}
+ * （意图）共用同一份实现。测试时用广播，不需要前台、不需要重启。</p>
+ *
+ * <p>输出统一写到 {@code probe/} 目录，方便 {@code adb pull}。</p>
+ */
+public final class LootCommands {
+
+    private static final String TAG = "M0_PROBE";
+
+    private LootCommands() {
+    }
+
+    /** 结果回调（写日志/提示用，可为 null）。 */
+    public interface Callback {
+        void onResult(String summary);
+    }
+
+    /** 把文本写到 {@code probe/} 目录。 */
+    public static File writeProbeFile(Context context, String name, String content) {
+        try {
+            File dir = ProbeReport.probeDir(context);
+            if (dir == null) {
+                Log.w(TAG, "probe 目录不可用，写 " + name + " 失败");
+                return null;
+            }
+            File out = new File(dir, name);
+            try (FileOutputStream fos = new FileOutputStream(out)) {
+                fos.write(content.getBytes(StandardCharsets.UTF_8));
+            }
+            Log.i(TAG, "wrote " + out.getAbsolutePath());
+            return out;
+        } catch (Throwable t) {
+            Log.e(TAG, "写 " + name + " 失败", t);
+            return null;
+        }
+    }
+
+    /** 数据库自检。 */
+    public static void dbSelfTest(Context context, Callback cb) {
+        String report;
+        try {
+            report = LootDbSelfTest.run(context);
+        } catch (Throwable t) {
+            Log.e(TAG, "db selftest failed", t);
+            report = "{\"pass\": false, \"error\": \"" + t.getClass().getSimpleName() + "\"}";
+        }
+        writeProbeFile(context, "db-selftest.json", report);
+        if (cb != null) {
+            cb.onResult(report.contains("\"pass\": true") ? "db_selftest: PASS" : "db_selftest: FAIL");
+        }
+    }
+
+    /** 导出全部记录为 JSON。 */
+    public static void dbDump(Context context, Callback cb) {
+        String json;
+        try {
+            LootDb db = LootDb.get(context);
+            LootDb.Stats st = db.stats();
+            List<HackRecord> list = db.queryRecent(500);
+            StringBuilder sb = new StringBuilder(4096);
+            sb.append("{\n  \"stats\": {\"records\": ").append(st.records)
+                    .append(", \"hacks\": ").append(st.hacks())
+                    .append(", \"failed\": ").append(st.failed)
+                    .append(", \"drops\": ").append(st.drops)
+                    .append(", \"drones\": ").append(st.drones)
+                    .append(", \"baseQty\": ").append(st.baseQty)
+                    .append(", \"bonusQty\": ").append(st.bonusQty)
+                    .append("},\n  \"records\": [\n");
+            for (int i = 0; i < list.size(); i++) {
+                sb.append("    ").append(list.get(i).toJson())
+                        .append(i == list.size() - 1 ? "\n" : ",\n");
+            }
+            sb.append("  ]\n}\n");
+            json = sb.toString();
+            if (cb != null) {
+                cb.onResult("db_dump: " + st.records + " 条记录");
+            }
+        } catch (Throwable t) {
+            Log.e(TAG, "db dump failed", t);
+            json = "{\"error\": \"" + t.getClass().getSimpleName() + "\"}";
+        }
+        writeProbeFile(context, "records.json", json);
+    }
+
+    /** 按 id 删一条记录。 */
+    public static void dbDelete(Context context, String id, Callback cb) {
+        if (id == null || id.trim().isEmpty()) {
+            if (cb != null) {
+                cb.onResult("db_delete: 缺少 id");
+            }
+            return;
+        }
+        boolean ok = LootDb.get(context).deleteRecord(id.trim());
+        Log.i(TAG, "db_delete " + id.trim() + " -> " + ok);
+        if (cb != null) {
+            cb.onResult("db_delete " + id.trim() + ": " + ok);
+        }
+    }
+
+    /** 把 {@code frames/ocr/*.ocr.txt} 重新归组落库。 */
+    public static void ingest(Context context, Callback cb) {
+        File frames = CaptureService.framesDir(context);
+        File ocr = frames == null ? null : new File(frames, "ocr");
+        if (ocr == null || !ocr.isDirectory()) {
+            if (cb != null) {
+                cb.onResult("ingest: 还没有 OCR 结果（先跑 ocr_all）");
+            }
+            return;
+        }
+        try {
+            HackIngest.Summary s = HackIngest.ingest(ocr, LootDb.get(context),
+                    SettingsPrefs.groupingOptions(context), SettingsPrefs.hudMaxItems(context));
+            writeProbeFile(context, "ingest.json", s.toJson());
+            Log.i(TAG, "ingest: " + s.brief());
+            if (cb != null) {
+                cb.onResult("ingest: " + s.brief());
+            }
+        } catch (Throwable t) {
+            Log.e(TAG, "ingest failed", t);
+            if (cb != null) {
+                cb.onResult("ingest 失败: " + t.getClass().getSimpleName());
+            }
+        }
+    }
+
+    /** 导出 CSV。 */
+    public static void exportCsv(Context context, Callback cb) {
+        try {
+            LootDb db = LootDb.get(context);
+            List<HackRecord> all = db.queryAll();
+            String csv = CsvExporter.toCsv(all);
+            File base = context.getExternalFilesDir(null);
+            if (base == null) {
+                throw new java.io.IOException("外部文件目录不可用");
+            }
+            File dir = new File(base, "exports");
+            if (!dir.isDirectory() && !dir.mkdirs()) {
+                throw new java.io.IOException("无法创建导出目录");
+            }
+            File out = new File(dir, CsvExporter.fileName(System.currentTimeMillis()));
+            try (FileOutputStream fos = new FileOutputStream(out)) {
+                fos.write(csv.getBytes(StandardCharsets.UTF_8));
+            }
+            String json = "{\"ok\": true, \"path\": \"" + out.getAbsolutePath()
+                    + "\", \"records\": " + all.size() + ", \"bytes\": " + out.length() + "}";
+            writeProbeFile(context, "export.json", json);
+            Log.i(TAG, "csv exported: " + out.getAbsolutePath());
+            if (cb != null) {
+                cb.onResult("export_csv: " + all.size() + " 条 → " + out.getName());
+            }
+        } catch (Throwable t) {
+            Log.e(TAG, "export csv failed", t);
+            writeProbeFile(context, "export.json",
+                    "{\"ok\": false, \"error\": \"" + t.getClass().getSimpleName() + "\"}");
+            if (cb != null) {
+                cb.onResult("export_csv 失败: " + t.getClass().getSimpleName());
+            }
+        }
+    }
+
+    /**
+     * 用指定 ROI 识别**单帧**，输出结构化结果，**不落库**。
+     *
+     * <p>用于 ROI 鲁棒性回归：同一帧换几种 roiSpec 跑，比较识别到的物品数。
+     * 用 {@code ocr_batch} 做不到这点——它跑完会自动触发归组落库。</p>
+     */
+    public static void ocrOne(Context context, String frameName, String roiSpec, Callback cb) {
+        if (frameName == null || frameName.trim().isEmpty()) {
+            if (cb != null) {
+                cb.onResult("ocr_one: 缺少 frame");
+            }
+            return;
+        }
+        final String spec = (roiSpec == null || roiSpec.trim().isEmpty())
+                ? RoiPrefs.get(context) : roiSpec.trim();
+        File dir = CaptureService.framesDir(context);
+        File file = dir == null ? null : new File(dir, frameName.trim());
+        if (file == null || !file.isFile()) {
+            if (cb != null) {
+                cb.onResult("ocr_one: 帧不存在 " + frameName);
+            }
+            return;
+        }
+        Bitmap bmp;
+        try {
+            bmp = BitmapFactory.decodeFile(file.getAbsolutePath());
+        } catch (Throwable t) {
+            Log.e(TAG, "decode failed", t);
+            bmp = null;
+        }
+        if (bmp == null) {
+            if (cb != null) {
+                cb.onResult("ocr_one: 解码失败");
+            }
+            return;
+        }
+        Log.i(TAG, "ocr_one " + frameName + " roiSpec=" + spec);
+        List<float[]> rects = RoiCalibrator.parseSpec(spec);
+        recognizeRegions(context, bmp, rects, 0, new StringBuilder(), spec, file.getName(), cb);
+    }
+
+    private static void recognizeRegions(final Context context, final Bitmap source,
+                                         final List<float[]> rects, final int index,
+                                         final StringBuilder acc, final String spec,
+                                         final String frameName, final Callback cb) {
+        if (index >= rects.size()) {
+            PanelParser.Result parsed = PanelParser.parse(acc.toString());
+            StringBuilder sb = new StringBuilder(1024);
+            sb.append("{\n  \"frame\": \"").append(frameName)
+                    .append("\",\n  \"roiSpec\": \"").append(spec)
+                    .append("\",\n  \"panelType\": \"").append(parsed.type.name())
+                    .append("\",\n  \"header\": \"").append(parsed.header)
+                    .append("\",\n  \"itemCount\": ").append(parsed.items.size())
+                    .append(",\n  \"items\": [");
+            for (int i = 0; i < parsed.items.size(); i++) {
+                PanelParser.Item it = parsed.items.get(i);
+                sb.append(i == 0 ? "\n" : ",\n")
+                        .append("    {\"level\": \"").append(it.level)
+                        .append("\", \"count\": \"").append(it.count)
+                        .append("\", \"name\": \"").append(it.name).append("\"}");
+            }
+            sb.append("\n  ]\n}\n");
+            writeProbeFile(context, "ocr-one.json", sb.toString());
+            Log.i(TAG, "ocr_one " + frameName + " type=" + parsed.type + " items=" + parsed.items.size());
+            source.recycle();
+            if (cb != null) {
+                cb.onResult("ocr_one: " + parsed.items.size() + " 件 / " + parsed.type);
+            }
+            return;
+        }
+        float[] f = rects.get(index);
+        if (index > 0) {
+            acc.append('\n');
+        }
+        final Bitmap crop;
+        try {
+            int l = Math.round(f[0] * source.getWidth());
+            int t = Math.round(f[1] * source.getHeight());
+            int r = Math.round(f[2] * source.getWidth());
+            int b = Math.round(f[3] * source.getHeight());
+            l = Math.max(0, Math.min(source.getWidth() - 2, l));
+            t = Math.max(0, Math.min(source.getHeight() - 2, t));
+            r = Math.max(l + 2, Math.min(source.getWidth(), r));
+            b = Math.max(t + 2, Math.min(source.getHeight(), b));
+            crop = Bitmap.createBitmap(source, l, t, r - l, b - t);
+        } catch (Throwable t) {
+            recognizeRegions(context, source, rects, index + 1, acc, spec, frameName, cb);
+            return;
+        }
+        ProbeOcr.get().recognize(crop, 0, new ProbeOcr.Callback() {
+            @Override
+            public void onDone(ProbeOcr.Result result) {
+                acc.append(result.text);
+                crop.recycle();
+                recognizeRegions(context, source, rects, index + 1, acc, spec, frameName, cb);
+            }
+
+            @Override
+            public void onError(Throwable t) {
+                crop.recycle();
+                recognizeRegions(context, source, rects, index + 1, acc, spec, frameName, cb);
+            }
+        });
+    }
+}

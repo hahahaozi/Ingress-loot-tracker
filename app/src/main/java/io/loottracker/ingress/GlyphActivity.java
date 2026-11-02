@@ -47,7 +47,10 @@ public final class GlyphActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        setContentView(buildUi());
+        ScrollView sv = buildUi();
+        setContentView(sv);
+        // 进来先回到顶部：否则上次的滚动位置会让画板顶部（节点 0）落在标题栏后面
+        sv.post(() -> sv.scrollTo(0, 0));
         loadTable();
     }
 
@@ -73,8 +76,9 @@ public final class GlyphActivity extends Activity {
 
         board = new GlyphBoardView(this);
         LinearLayout.LayoutParams boardParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(340));
-        boardParams.topMargin = dp(10);
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(360));
+        // 上边距给足：实测节点 0 会被标题栏压住（画板顶边贴着 ActionBar 时，顶点落在遮挡区里）
+        boardParams.topMargin = dp(24);
         root.addView(board, boardParams);
 
         modeLine = new TextView(this);

@@ -175,6 +175,11 @@ public final class GlyphBoardView extends View {
         }
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
+                // 关键：画板在 ScrollView 里，竖直方向的笔画会被 ScrollView 当成滚动抢走，
+                // 表现为「画了没反应」。按下时先禁止父容器拦截，抬手再放开。
+                if (getParent() != null) {
+                    getParent().requestDisallowInterceptTouchEvent(true);
+                }
                 clearStroke();
                 addPoint(event.getX(), event.getY());
                 return true;
@@ -184,6 +189,9 @@ public final class GlyphBoardView extends View {
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_CANCEL:
                 addPoint(event.getX(), event.getY());
+                if (getParent() != null) {
+                    getParent().requestDisallowInterceptTouchEvent(false);
+                }
                 if (listener != null) {
                     listener.onStrokeFinished(getSnappedNodes(), recognize());
                 }
@@ -218,7 +226,8 @@ public final class GlyphBoardView extends View {
     }
 
     private float boardSize() {
-        return Math.min(getWidth(), getHeight()) * 0.92f;
+        // 0.86 而不是 0.92：留出更大的内边距，保证顶点节点不会贴着视图边缘（实测被标题栏压住过）
+        return Math.min(getWidth(), getHeight()) * 0.86f;
     }
 
     private float boardLeft() {

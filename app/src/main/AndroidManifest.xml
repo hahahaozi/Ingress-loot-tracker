@@ -53,6 +53,15 @@
             android:exported="false"
             android:label="@string/app_name" />
 
+        <!-- adb 命令入口（广播）：不依赖 Activity 生命周期，测试时不需要重启 App -->
+        <receiver
+            android:name=".LootCommandReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="io.loottracker.ingress.COMMAND" />
+            </intent-filter>
+        </receiver>
+
         <!-- 抓屏前台服务：MediaProjection + ImageReader，统计帧率/黑帧/功耗样本 -->
         <service
             android:name=".CaptureService"
