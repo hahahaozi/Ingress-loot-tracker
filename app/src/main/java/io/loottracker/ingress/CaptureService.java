@@ -489,8 +489,14 @@ public class CaptureService extends Service {
         }
     }
 
-    /** 自动采集：检测到符阵超过这么久没再出现就停录（毫秒）。 */
-    private static final long AUTO_STOP_AFTER_MS = 8000L;
+    /**
+     * 自动采集：符阵消失后还继续录多久（毫秒）。
+     *
+     * <p>实测 8 s 不够：「符文入侵完成」奖励页上的物品是**图标**（OCR 读不到文字），
+     * 有文字的掉落面板要等玩家关掉奖励页之后才出现，往往在符阵结束后 10–20 s。
+     * 放宽到 25 s，宁可多录几帧也别把面板漏在窗口外。</p>
+     */
+    private static final long AUTO_STOP_AFTER_MS = 25000L;
     /** 自动采集：检测节流（毫秒）——每帧都跑没必要，400ms 足够。 */
     private static final long AUTO_DETECT_INTERVAL_MS = 400L;
 
