@@ -328,9 +328,8 @@ public final class StrokeCheck {
         Set<Integer> lastVisited() {
             return frames.get(frames.size() - 1).visited;
         }
-    }
 
-    /** 从文件名 {@code frame_yyyyMMdd_HHmmss_SSS.png} 解析时间。 */
+    }    /** 从文件名 {@code frame_yyyyMMdd_HHmmss_SSS.png} 解析时间。 */
     private static long timeOf(String name) {
         try {
             String s = name.replaceAll(".*frame_(\\d{8})_(\\d{6})_(\\d{3}).*", "$1$2$3");
