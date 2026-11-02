@@ -49,6 +49,11 @@ public final class GlyphActivity extends Activity {
         super.onCreate(savedInstanceState);
         ScrollView sv = buildUi();
         setContentView(sv);
+        // 同上：别让输入控件/焦点把页面滚偏
+        getWindow().setSoftInputMode(
+                android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN);
+        sv.setFocusableInTouchMode(true);
+        sv.requestFocus();
         // 进来先回到顶部：否则上次的滚动位置会让画板顶部（节点 0）落在标题栏后面
         sv.post(() -> sv.scrollTo(0, 0));
         loadTable();

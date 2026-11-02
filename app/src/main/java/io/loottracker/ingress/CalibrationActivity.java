@@ -45,7 +45,13 @@ public final class CalibrationActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        setContentView(buildUi());
+        ScrollView sv = buildUi();
+        setContentView(sv);
+        getWindow().setSoftInputMode(
+                android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN);
+        sv.setFocusableInTouchMode(true);
+        sv.requestFocus();
+        sv.post(() -> sv.scrollTo(0, 0));
         listFrames();
     }
 

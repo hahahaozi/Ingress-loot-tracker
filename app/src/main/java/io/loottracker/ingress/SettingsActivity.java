@@ -32,16 +32,38 @@ public final class SettingsActivity extends Activity {
     private EditText sessionField;
     private EditText hudField;
     private EditText retentionField;
+    /** 内容根容器（用于插入焦点锚点，避免强转）。 */
+    private LinearLayout rootView;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        setContentView(buildUi());
+        ScrollView sv = buildUi();
+        setContentView(sv);
+        // 关键：EditText 会抢默认焦点，ScrollView 为了显示它把第一行顶出屏幕，
+        // 视觉上就像「标题栏把第一行挡住了」。而且键盘会自动弹出。
+        // 解决：软键盘设为隐藏；焦点交给滚动容器；再强制滚到顶部。
+        getWindow().setSoftInputMode(
+                android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN);
+        // 在内容最前面塞一个不可见的可聚焦视图，让它吃掉初始焦点。
+        // 否则第一个 EditText 会抢焦点，ScrollView 为了露出它把首行顶出屏幕
+        // （实测现象：标题栏下面直接是「3000」，第一项的标题和说明看不见）。
+        android.view.View anchor = new android.view.View(this);
+        anchor.setFocusableInTouchMode(true);
+        if (rootView != null) {
+            rootView.addView(anchor, 0, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, 1));
+        }
+        anchor.requestFocus();
+        sv.post(() -> sv.scrollTo(0, 0));
+        // 焦点可能在布局完成后才生效，再补一次
+        sv.postDelayed(() -> sv.scrollTo(0, 0), 350L);
     }
 
     private ScrollView buildUi() {
         ScrollView scroll = new ScrollView(this);
         LinearLayout root = new LinearLayout(this);
+        rootView = root;
         root.setOrientation(LinearLayout.VERTICAL);
         int pad = dp(16);
         root.setPadding(pad, pad, pad, pad);
