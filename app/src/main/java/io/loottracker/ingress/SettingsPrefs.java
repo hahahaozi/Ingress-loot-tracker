@@ -21,6 +21,7 @@ public final class SettingsPrefs {
     private static final String KEY_HUD_MAX_ITEMS = "hud_max_items";
     private static final String KEY_RETENTION_DAYS = "retention_days";
     private static final String KEY_AUTO_RECORD_GLYPH = "auto_record_on_glyph";
+    private static final String KEY_RECORD_INTERVAL = "record_interval_ms";
 
     /** 默认值与 {@link HackGrouper.Options#DEFAULTS} 保持一致。 */
     public static final int DEFAULT_CLUSTER_GAP_MS = 3000;
@@ -87,6 +88,17 @@ public final class SettingsPrefs {
 
     public static void setAutoRecordOnGlyph(Context context, boolean on) {
         prefs(context).edit().putBoolean(KEY_AUTO_RECORD_GLYPH, on).apply();
+    }
+
+    /** 采集帧间隔（毫秒）。默认 200——0.5 s 对画符太粗：每格只显示 1–2 s，会只剩 2–3 帧。 */
+    public static final int DEFAULT_RECORD_INTERVAL_MS = 200;
+
+    public static int recordIntervalMs(Context context) {
+        return clamp(prefs(context).getInt(KEY_RECORD_INTERVAL, DEFAULT_RECORD_INTERVAL_MS), 100, 2000);
+    }
+
+    public static void setRecordIntervalMs(Context context, int ms) {
+        prefs(context).edit().putInt(KEY_RECORD_INTERVAL, clamp(ms, 100, 2000)).apply();
     }
 
     /** 符阵几何的持久化键（同一台设备上位置固定，重启后可直接复用）。 */

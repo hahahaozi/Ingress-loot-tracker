@@ -108,9 +108,9 @@ public class CaptureService extends Service {
     /** 连拍默认帧数。 */
     public static final int DEFAULT_BURST_COUNT = 10;
     /** 连续采集默认存帧间隔（毫秒）：0.5 s 一帧。 */
-    public static final long DEFAULT_RECORD_INTERVAL_MS = 500L;
+    public static final long DEFAULT_RECORD_INTERVAL_MS = 200L;
     /** 连续采集默认上限（帧）：2 fps × 240 ≈ 2 分钟。 */
-    public static final int DEFAULT_RECORD_MAX_FRAMES = 240;
+    public static final int DEFAULT_RECORD_MAX_FRAMES = 300;
     /** 批量 OCR 默认张数。 */
     public static final int DEFAULT_OCR_LIMIT = 30;
 
@@ -406,7 +406,7 @@ public class CaptureService extends Service {
             ProbeState.get().setError("连续采集失败：尚未开始抓屏");
             return;
         }
-        long interval = intent.getLongExtra(EXTRA_RECORD_INTERVAL_MS, DEFAULT_RECORD_INTERVAL_MS);
+        long interval = intent.getLongExtra(EXTRA_RECORD_INTERVAL_MS, SettingsPrefs.recordIntervalMs(this));
         if (interval < 100L) {
             interval = 100L;
         }
@@ -433,7 +433,7 @@ public class CaptureService extends Service {
 
     /** 用默认参数开始录制（自动采集走这里，不经过 Intent）。 */
     private void startRecordingInternal() {
-        recordIntervalMs = DEFAULT_RECORD_INTERVAL_MS;
+        recordIntervalMs = SettingsPrefs.recordIntervalMs(this);
         recordMaxFrames = DEFAULT_RECORD_MAX_FRAMES;
         recordedFrames = 0;
         lastRecordMs = 0L;

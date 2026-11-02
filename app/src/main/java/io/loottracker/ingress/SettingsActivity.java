@@ -28,6 +28,7 @@ public final class SettingsActivity extends Activity {
 
     private static final String TAG = "M0_PROBE";
 
+    private EditText intervalField;
     private EditText clusterField;
     private EditText sessionField;
     private EditText hudField;
@@ -76,6 +77,11 @@ public final class SettingsActivity extends Activity {
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         root.addView(title);
+
+        intervalField = addNumberRow(root, "采集帧间隔（毫秒）",
+                "越小越细；画符建议 200（游戏每格只显示 1–2 秒）；默认 "
+                        + SettingsPrefs.DEFAULT_RECORD_INTERVAL_MS,
+                SettingsPrefs.recordIntervalMs(this));
 
         clusterField = addNumberRow(root, "同一面板去重间隔（毫秒）",
                 "同一面板的多帧在这个间隔内视为同一次；默认 " + SettingsPrefs.DEFAULT_CLUSTER_GAP_MS,
@@ -170,6 +176,7 @@ public final class SettingsActivity extends Activity {
     }
 
     private void fillFields() {
+        intervalField.setText(String.valueOf(SettingsPrefs.recordIntervalMs(this)));
         clusterField.setText(String.valueOf(SettingsPrefs.clusterGapMs(this)));
         sessionField.setText(String.valueOf(SettingsPrefs.sessionGapMs(this)));
         hudField.setText(String.valueOf(SettingsPrefs.hudMaxItems(this)));
@@ -178,6 +185,7 @@ public final class SettingsActivity extends Activity {
 
     private void saveAll() {
         try {
+            SettingsPrefs.setRecordIntervalMs(this, parseInt(intervalField));
             SettingsPrefs.setClusterGapMs(this, parseInt(clusterField));
             SettingsPrefs.setSessionGapMs(this, parseInt(sessionField));
             SettingsPrefs.setHudMaxItems(this, parseInt(hudField));
