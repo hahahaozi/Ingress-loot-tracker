@@ -212,7 +212,7 @@ public class ProbeActivity extends Activity {
                 dumpBurst();
             }
         });
-        addButton(root, "开始/停止连续采集 (0.5s/帧) / Toggle continuous capture", new View.OnClickListener() {
+        addButton(root, "开始/停止连续采集 (" + SettingsPrefs.recordIntervalMs(this) + "ms/帧) / Toggle continuous capture", new View.OnClickListener() {
             @Override
             public void onClick(View view) {
                 toggleRecording();
@@ -700,10 +700,11 @@ public class ProbeActivity extends Activity {
                 return;
             }
             intent.setAction(CaptureService.ACTION_RECORD_START);
-            intent.putExtra(CaptureService.EXTRA_RECORD_INTERVAL_MS, 500L);
+            // 间隔不在这里硬编码：交给服务按设置读（默认 200 ms）。
+        // 早前这里写死 500，导致「把采集间隔改成 200」完全无效（实测帧间隔一直 0.5 s）。
             intent.putExtra(CaptureService.EXTRA_RECORD_MAX_FRAMES, CaptureService.DEFAULT_RECORD_MAX_FRAMES);
             startService(intent);
-            toast("开始连续采集：0.5s/帧，上限 " + CaptureService.DEFAULT_RECORD_MAX_FRAMES + " 帧");
+            toast("开始连续采集：" + SettingsPrefs.recordIntervalMs(this) + "ms/帧，上限 " + CaptureService.DEFAULT_RECORD_MAX_FRAMES + " 帧");
         } catch (Throwable t) {
             fail("切换连续采集失败", t);
         }
@@ -926,7 +927,7 @@ public class ProbeActivity extends Activity {
         sb.append("连续采集 recording: ").append(s.recording ? "进行中 yes" : "否 no")
                 .append("  已存 recorded: ").append(s.recordedFrames)
                 .append(" / ").append(CaptureService.DEFAULT_RECORD_MAX_FRAMES)
-                .append("（0.5s/帧）\n");
+                .append("（" + SettingsPrefs.recordIntervalMs(this) + "ms/帧）\n");
         sb.append("抓屏模式 mode: ")
                 .append(s.captureUserChoice ? "允许改选单个应用 user-choice" : "整屏 whole-screen")
                 .append('\n');

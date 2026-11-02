@@ -1158,8 +1158,13 @@ public class CaptureService extends Service {
                 return;
             }
             long nowMs = SystemClock.elapsedRealtime();
-            if (lastProcessedFrameMs != 0L && nowMs - lastProcessedFrameMs < FRAME_INTERVAL_MS) {
-                // 节流：多余帧直接丢弃（finally close）
+            // 节流：空闲时 500 ms 一帧足够（省电），**录制时**按采集间隔走。
+            // 早前固定 500 ms，导致把采集间隔改成 200 ms 也没用：实测仍只有 0.5 s/帧。
+            long throttle = FRAME_INTERVAL_MS;
+            if (recording) {
+                throttle = Math.max(100L, Math.min(FRAME_INTERVAL_MS, recordIntervalMs));
+            }
+            if (lastProcessedFrameMs != 0L && nowMs - lastProcessedFrameMs < throttle) {
                 return;
             }
             lastProcessedFrameMs = nowMs;
