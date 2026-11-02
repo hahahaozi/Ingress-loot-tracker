@@ -197,6 +197,35 @@ public class CaptureService extends Service {
     /** 上一张 PNG 是否还在压缩中：是则丢弃这一拍，避免任务堆积把延迟越拖越长。 */
     private volatile boolean recordSaveInFlight;
 
+    /**
+     * 三段状态机（M2）：待机 → 画符 → 面板监视。
+     *
+     * <ul>
+     *   <li>{@code IDLE}：1 fps，只跑符阵检测（316 宽扫描，不 OCR、不存帧）</li>
+     *   <li>{@code GLYPH}：检测到符阵 → 按采集间隔存帧（自动开录）</li>
+     *   <li>{@code PANEL_WATCH}：符阵消失 → 停录，1 fps 只 OCR 面板窄带；
+     *       命中面板才保存那一帧并入库，然后回到待机</li>
+     * </ul>
+     *
+     * <p>动机：早前「符阵消失后固定再录 25 s，然后把全部帧（174 帧）全屏 OCR」，
+     * hack 结束到入库要 109 s，其中 83 s 是在给没有面板的帧做无用 OCR。</p>
+     */
+    private enum Stage { IDLE, GLYPH, PANEL_WATCH }
+
+    private volatile Stage stage = Stage.IDLE;
+    private long panelWatchStartMs;
+    /** 本次面板监视已抓到几帧（最多 3 帧后入库）。 */
+    private int panelHits;
+    private long lastPanelProbeMs;
+    /** 符阵消失多久算「画完了」（毫秒）。 */
+    private static final long GLYPH_GONE_MS = 3000L;
+    /** 面板监视的探测间隔（毫秒）。 */
+    private static final long PANEL_PROBE_INTERVAL_MS = 1000L;
+    /** 面板监视最长持续多久（毫秒），超时回待机。 */
+    private static final long PANEL_WATCH_TIMEOUT_MS = 45000L;
+    /** 待机状态的取帧间隔（毫秒）：只做符阵检测，省电省内存。 */
+    private static final long IDLE_INTERVAL_MS = 1000L;
+
     /** 以下计数只在抓屏线程上读写。 */
     private long lastProcessedFrameMs;
     private long framesProcessed;
@@ -564,6 +593,7 @@ public class CaptureService extends Service {
         }
         if (res.found) {
             lastGlyphSeenMs = nowMs;
+            stage = Stage.GLYPH;
             if (!recording) {
                 autoRecordActive = true;
                 startRecordingInternal();
@@ -571,11 +601,16 @@ public class CaptureService extends Service {
                 appendEvent("auto-record START " + res);
             }
         } else if (recording && autoRecordActive
-                && lastGlyphSeenMs > 0 && nowMs - lastGlyphSeenMs > AUTO_STOP_AFTER_MS) {
-            Log.i(TAG, "auto-record STOP (glyph gone " + (nowMs - lastGlyphSeenMs) + "ms)");
-            appendEvent("auto-record STOP glyphGoneMs=" + (nowMs - lastGlyphSeenMs));
+                && lastGlyphSeenMs > 0 && nowMs - lastGlyphSeenMs > GLYPH_GONE_MS) {
+            // 符阵消失 → 立刻停录并转入面板监视（不再固定多录 25 s 再把整段全屏 OCR）
+            Log.i(TAG, "glyph gone " + (nowMs - lastGlyphSeenMs) + "ms -> PANEL_WATCH");
+            appendEvent("glyph gone ms=" + (nowMs - lastGlyphSeenMs) + " -> PANEL_WATCH");
             autoRecordActive = false;
             handleRecordStop();
+            stage = Stage.PANEL_WATCH;
+            panelWatchStartMs = 0L;
+            lastPanelProbeMs = 0L;
+            panelHits = 0;
         }
     }
 
@@ -954,6 +989,139 @@ public class CaptureService extends Service {
         }, "loot-ingest").start();
     }
 
+    /**
+     * 面板监视（1 fps）：只 OCR 面板窄带，不存帧、不跑全屏 OCR。
+     *
+     * <p>命中面板（有物品行或识别出面板类型）才保存这一帧的 OCR 文本并入库，
+     * 然后把状态切回待机。超时（45 s）也回待机，避免一直空转。</p>
+     */
+    private void panelWatchTick(long nowMs) {
+        if (panelWatchStartMs == 0L) {
+            panelWatchStartMs = nowMs;
+            appendEvent("panel watch start");
+        }
+        if (lastPanelProbeMs != 0L && nowMs - lastPanelProbeMs < PANEL_PROBE_INTERVAL_MS) {
+            return;
+        }
+        lastPanelProbeMs = nowMs;
+        if (nowMs - panelWatchStartMs > PANEL_WATCH_TIMEOUT_MS) {
+            stage = Stage.IDLE;
+            appendEvent("panel watch timeout " + (nowMs - panelWatchStartMs) + "ms");
+            return;
+        }
+        final Bitmap bmp;
+        try {
+            bmp = buildBitmapFromCache();
+        } catch (Throwable t) {
+            Log.w(TAG, "panel watch: 取帧失败", t);
+            return;
+        }
+        if (bmp == null) {
+            return;
+        }
+        final List<float[]> rects = parseRoi(RoiPrefs.get(this));
+        if (rects.isEmpty()) {
+            safeRecycle(bmp);
+            appendEvent("panel watch: 没有 ROI（先校准）");
+            return;
+        }
+        recognizeRegions(bmp, rects, 0, new StringBuilder(), 0, 0L, new ProbeOcr.Callback() {
+            @Override
+            public void onDone(ProbeOcr.Result r) {
+                PanelParser.Result parsed = PanelParser.parse(r.text);
+                appendEvent("panel probe type=" + parsed.type + " items=" + parsed.items.size()
+                        + " header=" + parsed.header);
+                boolean isPanel = parsed.type != PanelParser.PanelType.UNKNOWN || !parsed.items.isEmpty();
+                if (isPanel) {
+                    panelHit(r.text);
+                } else if (panelHits > 0) {
+                    // 面板消失：把已抓到的帧入库收工
+                    finishPanelCapture();
+                }
+            }
+
+            @Override
+            public void onError(Throwable t) {
+                appendEvent("panel probe error " + t);
+            }
+        });
+    }
+
+    /**
+     * 面板命中一帧：保存当前帧 + 它的 OCR 文本。
+     *
+     * <p>一个掉落面板可能分帧出现（原始掉落 / 奖励物品），所以最多抓 3 帧再入库。
+     * 保存与入库都排在**同一个 IO 线程**上，保证「先写完 txt 再入库」的顺序
+     * （否则第 3 帧时入库可能先跑，读不到刚写的文件）。</p>
+     */
+    private void panelHit(final String text) {
+        panelHits++;
+        appendEvent("panel hit #" + panelHits);
+        final boolean last = panelHits >= 3;
+        if (last) {
+            stage = Stage.IDLE;
+            panelHits = 0;
+        }
+        postToIo(new Runnable() {
+            @Override
+            public void run() {
+                savePanelFrameAndText(text);
+                if (last) {
+                    startIngestNow();
+                }
+            }
+        });
+    }
+
+    /** 面板消失（不足 3 帧）：收尾入库。 */
+    private void finishPanelCapture() {
+        if (panelHits == 0) {
+            stage = Stage.IDLE;
+            return;
+        }
+        appendEvent("panel finish hits=" + panelHits);
+        panelHits = 0;
+        stage = Stage.IDLE;
+        postToIo(new Runnable() {
+            @Override
+            public void run() {
+                startIngestNow();
+            }
+        });
+    }
+
+    /** 保存当前帧与其 OCR 文本（IO 线程调用）。 */
+    private void savePanelFrameAndText(String text) {
+        File saved = saveLatestFrame();
+        File dir = ocrDir();
+        if (saved == null || dir == null) {
+            appendEvent("panel captured but save failed");
+            return;
+        }
+        String base = saved.getName().replaceAll("\\.(jpg|png)$", "");
+        File txt = new File(dir, base + ".roi.ocr.txt");
+        try {
+            java.io.FileOutputStream fos = new java.io.FileOutputStream(txt);
+            try {
+                fos.write(text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            } finally {
+                fos.close();
+            }
+        } catch (Throwable t) {
+            appendEvent("panel ocr write failed " + t);
+            return;
+        }
+        appendEvent("panel saved " + saved.getName() + " -> " + txt.getName());
+    }
+
+    /** 面板收尾后的入库（IO 线程调用，保证在写完 txt 之后）。 */
+    private void startIngestNow() {
+        final File dir = ocrDir();
+        if (dir == null) {
+            return;
+        }
+        startIngestAfterOcr(dir);
+    }
     /** frames/ocr 目录，按需创建。 */
     private File ocrDir() {        File base = framesDir(this);
         if (base == null) {
@@ -1212,9 +1380,13 @@ public class CaptureService extends Service {
             long nowMs = SystemClock.elapsedRealtime();
             // 节流：空闲时 500 ms 一帧足够（省电），**录制时**按采集间隔走。
             // 早前固定 500 ms，导致把采集间隔改成 200 ms 也没用：实测仍只有 0.5 s/帧。
-            long throttle = FRAME_INTERVAL_MS;
+            long throttle;
             if (recording) {
                 throttle = Math.max(100L, Math.min(FRAME_INTERVAL_MS, recordIntervalMs));
+            } else if (stage == Stage.PANEL_WATCH) {
+                throttle = PANEL_PROBE_INTERVAL_MS;
+            } else {
+                throttle = IDLE_INTERVAL_MS;
             }
             if (lastProcessedFrameMs != 0L && nowMs - lastProcessedFrameMs < throttle) {
                 return;
@@ -1234,6 +1406,9 @@ public class CaptureService extends Service {
             FrameStats stats = analyzeFrame(buffer, width, height, rowStride, pixelStride);
             cacheLatestFrame(buffer, rowStride, pixelStride, width, height);
             maybeAutoRecord(buffer, width, height, rowStride, pixelStride, nowMs);
+            if (stage == Stage.PANEL_WATCH && !recording) {
+                panelWatchTick(nowMs);
+            }
 
             framesProcessed++;
             fpsWindowFrames++;
@@ -1542,6 +1717,13 @@ public class CaptureService extends Service {
 
     private synchronized void stopCaptureInternal(String reason) {
         capturing = false;
+        // 抓屏停掉时状态机必须归位，否则下次开始抓屏会带着旧状态（比如一直在面板监视）
+        if (stage != Stage.IDLE) {
+            appendEvent("stage reset from " + stage + " (capture stopped: " + reason + ")");
+            stage = Stage.IDLE;
+        }
+        panelWatchStartMs = 0L;
+        lastPanelProbeMs = 0L;
         // 抓屏一停，连续采集必须一起停（否则状态会显示“在采集中”但永远不出帧）
         if (recording) {
             recording = false;
