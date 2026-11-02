@@ -1,0 +1,1564 @@
+package io.loottracker.ingress;
+
+import android.app.Activity;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.pm.ServiceInfo;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.PixelFormat;
+import android.graphics.Rect;
+import android.hardware.display.DisplayManager;
+import android.hardware.display.VirtualDisplay;
+import android.media.Image;
+import android.media.ImageReader;
+import android.media.projection.MediaProjection;
+import android.media.projection.MediaProjectionManager;
+import android.os.BatteryManager;
+import android.os.Build;
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.os.IBinder;
+import android.os.Looper;
+import android.os.PowerManager;
+import android.os.SystemClock;
+import android.util.Log;
+import android.view.WindowManager;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.Date;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+
+/**
+ * 抓屏探针前台服务（foregroundServiceType=mediaProjection）。
+ *
+ * <p>职责：用 MediaProjection + ImageReader 抓整屏帧，按 {@link #FRAME_INTERVAL_MS}
+ * 节流后统计亮度/颜色数，判断是否疑似黑屏（FLAG_SECURE），并按需把帧存成 PNG、
+ * 把快照写成 JSON 报告，供 M0 阶段在真机上验证可行性。</p>
+ *
+ * <p>Android 14+ 关键顺序（顺序错会抛 SecurityException / 白屏）：</p>
+ * <ol>
+ *   <li>Activity 用 {@code createScreenCaptureIntent(MediaProjectionConfig)}（API 34+，
+ *       见 {@link ProbeActivity}）拿到授权，强制整屏而不是单个 App；</li>
+ *   <li>服务先 {@code startForeground(..., FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)}；</li>
+ *   <li>再 {@code getMediaProjection(resultCode, data)}；</li>
+ *   <li>再 {@code registerCallback(...)}；</li>
+ *   <li>最后 {@code createVirtualDisplay(...)}。</li>
+ * </ol>
+ */
+public class CaptureService extends Service {
+
+    /* ===================== Intent action（Activity 引用） ===================== */
+
+    /** 开始抓屏：extras 需带 {@link #EXTRA_RESULT_CODE} 与 {@link #EXTRA_RESULT_DATA}。 */
+    public static final String ACTION_START = "io.loottracker.ingress.action.CAPTURE_START";
+    /** 停止抓屏并清理。 */
+    public static final String ACTION_STOP = "io.loottracker.ingress.action.CAPTURE_STOP";
+    /** 把最近一帧存成 PNG。 */
+    public static final String ACTION_DUMP = "io.loottracker.ingress.action.CAPTURE_DUMP";
+    /** 连拍 N 帧 PNG，extras 带 {@link #EXTRA_BURST_COUNT}。 */
+    public static final String ACTION_DUMP_BURST = "io.loottracker.ingress.action.CAPTURE_DUMP_BURST";
+    /** 把当前快照写成 probe-report.json。 */
+    public static final String ACTION_WRITE_REPORT = "io.loottracker.ingress.action.CAPTURE_WRITE_REPORT";
+    /** 开始连续采集：按 {@link #EXTRA_RECORD_INTERVAL_MS} 间隔把帧落盘。 */
+    public static final String ACTION_RECORD_START = "io.loottracker.ingress.action.CAPTURE_RECORD_START";
+    /** 停止连续采集。 */
+    public static final String ACTION_RECORD_STOP = "io.loottracker.ingress.action.CAPTURE_RECORD_STOP";
+    /** 对最近一帧跑一次 OCR。 */
+    public static final String ACTION_OCR_LATEST = "io.loottracker.ingress.action.CAPTURE_OCR_LATEST";
+    /** 对已存的 PNG 批量跑 OCR（最近 N 张，extras 带 {@link #EXTRA_OCR_LIMIT}）。 */
+    public static final String ACTION_OCR_BATCH = "io.loottracker.ingress.action.CAPTURE_OCR_BATCH";
+
+    /* ===================== Intent extra（Activity 引用） ===================== */
+
+    /** int：屏幕录制授权返回的 resultCode。 */
+    public static final String EXTRA_RESULT_CODE = "io.loottracker.ingress.extra.RESULT_CODE";
+    /** Intent：屏幕录制授权返回的 data。 */
+    public static final String EXTRA_RESULT_DATA = "io.loottracker.ingress.extra.RESULT_DATA";
+    /** int：连拍帧数（默认 {@link #DEFAULT_BURST_COUNT}）。 */
+    public static final String EXTRA_BURST_COUNT = "io.loottracker.ingress.extra.BURST_COUNT";
+    /** long：连续采集的存帧间隔（毫秒，默认 {@link #DEFAULT_RECORD_INTERVAL_MS}）。 */
+    public static final String EXTRA_RECORD_INTERVAL_MS = "io.loottracker.ingress.extra.RECORD_INTERVAL_MS";
+    /** int：连续采集最多存多少帧（默认 {@link #DEFAULT_RECORD_MAX_FRAMES}，防止写爆存储）。 */
+    public static final String EXTRA_RECORD_MAX_FRAMES = "io.loottracker.ingress.extra.RECORD_MAX_FRAMES";
+    /** int：批量 OCR 最多处理多少张（最近的优先，默认 {@link #DEFAULT_OCR_LIMIT}）。 */
+    public static final String EXTRA_OCR_LIMIT = "io.loottracker.ingress.extra.OCR_LIMIT";
+    /**
+     * String：OCR 前先裁剪的 ROI，格式 {@code "l,t,r,b"}，值为相对宽高的比例（0~1）。
+     * 传空/缺省表示整屏识别。见 {@link #PANEL_ROI_FRACTIONS}。
+     */
+    public static final String EXTRA_OCR_ROI = "io.loottracker.ingress.extra.OCR_ROI";
+
+    /** 连拍默认帧数。 */
+    public static final int DEFAULT_BURST_COUNT = 10;
+    /** 连续采集默认存帧间隔（毫秒）：0.5 s 一帧。 */
+    public static final long DEFAULT_RECORD_INTERVAL_MS = 500L;
+    /** 连续采集默认上限（帧）：2 fps × 240 ≈ 2 分钟。 */
+    public static final int DEFAULT_RECORD_MAX_FRAMES = 240;
+    /** 批量 OCR 默认张数。 */
+    public static final int DEFAULT_OCR_LIMIT = 30;
+
+    /**
+     * Ingress「hack 掉落面板」的 ROI，相对屏幕宽高的比例：{@code l,t,r,b}。
+     *
+     * <p>来自真机帧 {@code frame_20261101_210159_465.png}（1264×2780）实测标定：
+     * 像素矩形 (35,832)-(1192,1249)，即 1157×417。
+     * 面板是深色半透明卡片，整屏平均亮度与地图几乎一致（luma≈28），
+     * 所以**必须先按几何裁 ROI 再识别**，靠亮度是找不出来的。</p>
+     */
+    public static final String PANEL_ROI_FRACTIONS = "0.0277,0.2993,0.9430,0.4493";
+
+    /**
+     * 掉落面板的**分区域** ROI：标题 / 左列 / 右列（分号分隔）。
+     *
+     * <p>面板是双列布局，整块识别会把左右列的行粘在一起、甚至把 `L4 x3` 读成 `2L43`。
+     * 拆成三块分别识别后，行结构干净、单行字符更少，准确率明显更好。</p>
+     */
+    public static final String PANEL_ROI_REGIONS =
+            "0.200,0.3020,0.800,0.3460"   // 标题（奖励物品: / 蔷薇长廊）——留宽一些，窄了会丢字
+                    + ";0.055,0.3430,0.487,0.4650"   // 左列（下边界放到 0.4650：3 行面板的底行会被 0.4520 切掉，见 ADR-014）
+                    + ";0.518,0.3430,0.940,0.4650"  // 右列（同上）
+                    + ";0.020,0.800,0.980,1.000";  // 底部条：仅用于无人机判定（ADR-013：出现「召回/遥控机画面」），不产出物品
+
+    /**
+     * 已经**裁好**的面板图（整图就是面板）用的分区 ROI。
+     *
+     * <p>网络样本里很多是裁切图，宽高比和整屏不同，用整屏的比例 ROI 会切错位。
+     * 这里按「裁切图内部」的相对几何给：标题带 + 左右两列。</p>
+     */
+    public static final String PANEL_CROP_ROI_REGIONS =
+            "0.100,0.020,0.900,0.300"        // 标题
+                    + ";0.020,0.300,0.500,0.985"     // 左列
+                    + ";0.500,0.300,0.980,0.985";    // 右列
+
+    private static final String TAG = "M0_PROBE";
+    private static final String CHANNEL_ID = "m0-capture";
+    private static final int NOTIF_ID = 1001;
+    private static final String VIRTUAL_DISPLAY_NAME = "m0-capture";
+
+    /** 帧处理节流间隔：默认 2fps。 */
+    private static final long FRAME_INTERVAL_MS = 500L;
+    /** 报告自动写盘间隔。 */
+    private static final long REPORT_INTERVAL_MS = 5000L;
+    /** 电池温度采样间隔。 */
+    private static final long BATTERY_READ_INTERVAL_MS = 5000L;
+    /** 连拍间隔。 */
+    private static final long BURST_INTERVAL_MS = 400L;
+    /** fps 统计窗口。 */
+    private static final long FPS_WINDOW_MS = 1000L;
+
+    /** 采样步长（px）：每 8x8 区域取一个点，避免逐像素统计。 */
+    private static final int SAMPLE_STEP = 8;
+    /** 去重颜色数上限，防止 HashSet 无限增长。 */
+    private static final int DISTINCT_COLOR_LIMIT = 4096;
+
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+
+    private HandlerThread captureThread;
+    private Handler captureHandler;
+    private HandlerThread ioThread;
+    private Handler ioHandler;
+
+    private MediaProjectionManager projectionManager;
+    private MediaProjection projection;
+    private MediaProjection.Callback projectionCallback;
+    private VirtualDisplay virtualDisplay;
+    private ImageReader imageReader;
+
+    private volatile boolean capturing;
+
+    /* ----- 连续采集状态（跨线程读写，全部 volatile） ----- */
+    /** 是否正在连续采集。 */
+    private volatile boolean recording;
+    /** 存帧间隔（毫秒）。 */
+    private volatile long recordIntervalMs = DEFAULT_RECORD_INTERVAL_MS;
+    /** 最多存多少帧。 */
+    private volatile int recordMaxFrames = DEFAULT_RECORD_MAX_FRAMES;
+    /** 本次已存帧数。 */
+    private volatile int recordedFrames;
+    /** 上一张的存帧时刻（elapsedRealtime）。 */
+    private volatile long lastRecordMs;
+    /** 上一张 PNG 是否还在压缩中：是则丢弃这一拍，避免任务堆积把延迟越拖越长。 */
+    private volatile boolean recordSaveInFlight;
+
+    /** 以下计数只在抓屏线程上读写。 */
+    private long lastProcessedFrameMs;
+    private long framesProcessed;
+    private long fpsWindowStartMs;
+    private long fpsWindowFrames;
+    private long lastReportMs;
+    private long lastBatteryReadMs;    private long lastCpuSampleWallMs;
+    private long lastCpuSampleCpuMs;
+
+    /** 最近一帧的原始像素缓存，供「保存一帧 / 连拍」使用。 */
+    private final Object frameLock = new Object();
+    private byte[] frameBytes;
+    private int frameBytesLen;
+    private int frameRowStride;
+    private int framePixelStride;
+    private int frameWidth;
+    private int frameHeight;
+
+    private final ImageReader.OnImageAvailableListener imageListener =
+            new ImageReader.OnImageAvailableListener() {
+                @Override
+                public void onImageAvailable(ImageReader reader) {
+                    handleImage(reader);
+                }
+            };
+
+    /* ===================== 生命周期 ===================== */
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        try {
+            ensureNotificationChannel();
+        } catch (Throwable t) {
+            reportError("创建通知渠道失败", t);
+        }
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        String action = intent == null ? null : intent.getAction();
+        if (action == null) {
+            return START_NOT_STICKY;
+        }
+        try {
+            switch (action) {
+                case ACTION_START:
+                    handleStart(intent, startId);
+                    break;
+                case ACTION_STOP:
+                    handleStop();
+                    break;
+                case ACTION_DUMP:
+                    handleDump();
+                    break;
+                case ACTION_DUMP_BURST:
+                    handleBurst(intent);
+                    break;
+                case ACTION_WRITE_REPORT:
+                    handleWriteReport();
+                    break;
+                case ACTION_RECORD_START:
+                    handleRecordStart(intent);
+                    break;
+                case ACTION_RECORD_STOP:
+                    handleRecordStop();
+                    break;
+                case ACTION_OCR_LATEST:
+                    handleOcrLatest(intent);
+                    break;
+                case ACTION_OCR_BATCH:
+                    handleOcrBatch(intent);
+                    break;
+                default:
+                    Log.w(TAG, "unknown action: " + action);
+                    if (!capturing) {
+                        stopSelf();
+                    }
+                    break;
+            }
+        } catch (Throwable t) {
+            reportError("onStartCommand(" + action + ") 失败", t);
+        }
+        // 抓屏是强依赖用户授权的会话型服务，系统重启后没有 token，不能粘性拉到前台
+        return START_NOT_STICKY;
+    }
+
+    @Override
+    public void onDestroy() {
+        try {
+            stopCaptureInternal("service-destroy");
+        } catch (Throwable t) {
+            reportError("onDestroy 清理失败", t);
+        }
+        super.onDestroy();
+    }
+
+    @Override
+    public IBinder onBind(Intent intent) {
+        return null;
+    }
+
+    /* ===================== 动作实现 ===================== */
+
+    private void handleStart(Intent intent, int startId) {
+        // 1) 前台服务必须尽快起来（startForegroundService 有 5s 限制），且早于 getMediaProjection
+        try {
+            startForegroundInternal();
+        } catch (Throwable t) {
+            reportError("startForeground 失败（mediaProjection 类型）", t);
+            stopSelf(startId);
+            return;
+        }
+        try {
+            int resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED);
+            Intent resultData = readResultData(intent);
+            startCapture(resultCode, resultData);
+        } catch (Throwable t) {
+            reportError("启动抓屏失败", t);
+            stopCaptureInternal("start-failed");
+            stopForegroundBestEffort();
+            stopSelf(startId);
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private Intent readResultData(Intent intent) {
+        // resultData 是 Intent，用 putExtra/getExtra 走 Parcelable 通道即可
+        return intent.getParcelableExtra(EXTRA_RESULT_DATA);
+    }
+
+    private void handleStop() {
+        stopCaptureInternal("action-stop");
+        stopForegroundBestEffort();
+        stopSelf();
+    }
+
+    private void handleDump() {
+        if (!capturing) {
+            reportError("保存一帧失败：尚未开始抓屏", null);
+            stopSelf();
+            return;
+        }
+        Runnable task = new Runnable() {
+            @Override
+            public void run() {
+                File saved = saveLatestFrame();
+                if (saved != null) {
+                    Log.i(TAG, "dump ok: " + saved.getAbsolutePath());
+                }
+            }
+        };
+        postToIo(task);
+    }
+
+    private void handleBurst(Intent intent) {
+        if (!capturing) {
+            reportError("连拍失败：尚未开始抓屏", null);
+            stopSelf();
+            return;
+        }
+        int count = intent.getIntExtra(EXTRA_BURST_COUNT, DEFAULT_BURST_COUNT);
+        if (count < 1) {
+            count = 1;
+        }
+        if (count > 200) {
+            count = 200;
+        }
+        final int total = count;
+        Runnable task = new Runnable() {
+            @Override
+            public void run() {
+                int saved = 0;
+                for (int i = 0; i < total; i++) {
+                    if (!capturing) {
+                        break;
+                    }
+                    if (saveLatestFrame() != null) {
+                        saved++;
+                    }
+                    if (i < total - 1) {
+                        try {
+                            Thread.sleep(BURST_INTERVAL_MS);
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            break;
+                        }
+                    }
+                }
+                Log.i(TAG, "burst finished: " + saved + "/" + total);
+            }
+        };
+        postToIo(task);
+    }
+
+    /* ===================== 连续采集 ===================== */
+
+    /**
+     * 开始连续采集。
+     *
+     * <p>由抓屏循环按 {@code recordIntervalMs} 节拍触发存帧，默认 0.5 s 一帧
+     * （正好对齐 {@link #FRAME_INTERVAL_MS} 的 2 fps 处理节流）。
+     * 有帧数上限，避免忘记关掉把存储写满。</p>
+     */
+    private void handleRecordStart(Intent intent) {
+        if (!capturing) {
+            ProbeState.get().setError("连续采集失败：尚未开始抓屏");
+            return;
+        }
+        long interval = intent.getLongExtra(EXTRA_RECORD_INTERVAL_MS, DEFAULT_RECORD_INTERVAL_MS);
+        if (interval < 100L) {
+            interval = 100L;
+        }
+        int max = intent.getIntExtra(EXTRA_RECORD_MAX_FRAMES, DEFAULT_RECORD_MAX_FRAMES);
+        if (max < 1) {
+            max = 1;
+        }
+        if (max > 3000) {
+            max = 3000;
+        }
+        recordIntervalMs = interval;
+        recordMaxFrames = max;
+        recordedFrames = 0;
+        lastRecordMs = 0L;
+        recordSaveInFlight = false;
+        recording = true;
+
+        ProbeState state = ProbeState.get();
+        state.recording = true;
+        state.recordedFrames = 0;
+        state.notifyChanged();
+        Log.i(TAG, "record started: interval=" + interval + "ms maxFrames=" + max);
+    }
+
+    private void handleRecordStop() {
+        if (!recording) {
+            return;
+        }
+        recording = false;
+        ProbeState state = ProbeState.get();
+        state.recording = false;
+        state.recordedFrames = recordedFrames;
+        state.notifyChanged();
+        Log.i(TAG, "record stopped: frames=" + recordedFrames);
+    }
+
+    /**
+     * 抓屏线程上每帧调用一次：到点就把当前帧丢给 IO 线程落盘。
+     *
+     * <p>用「单槽在飞标志」而不是队列：PNG 压缩如果赶不上节拍，就直接丢这一拍
+     * （日志里体现在帧数增长慢于节拍），绝不把任务堆起来。</p>
+     */
+    private void maybeRecordFrame(long nowMs) {
+        if (!recording) {
+            return;
+        }
+        if (recordedFrames >= recordMaxFrames) {
+            Log.i(TAG, "record finished (max frames): " + recordedFrames);
+            handleRecordStop();
+            return;
+        }
+        if (lastRecordMs != 0L && nowMs - lastRecordMs < recordIntervalMs) {
+            return;
+        }
+        if (recordSaveInFlight) {
+            // 上一张还在存：跳过这一拍
+            return;
+        }
+        lastRecordMs = nowMs;
+        recordSaveInFlight = true;
+        postToIo(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    File saved = saveLatestFrame();
+                    if (saved != null) {
+                        int n = recordedFrames + 1;
+                        recordedFrames = n;
+                        ProbeState state = ProbeState.get();
+                        state.recordedFrames = n;
+                        state.notifyChanged();
+                        if (n >= recordMaxFrames) {
+                            recording = false;
+                            state.recording = false;
+                            Log.i(TAG, "record finished (max frames): " + n);
+                        }
+                    }
+                } finally {
+                    recordSaveInFlight = false;
+                }
+            }
+        });
+    }
+
+    /* ===================== OCR ===================== */
+
+    /** 对当前缓存帧跑一次 OCR（不需要先存 PNG）。 */
+    private void handleOcrLatest(Intent intent) {
+        Bitmap bitmap = buildBitmapFromCache();
+        if (bitmap == null) {
+            ProbeState.get().setError("OCR 失败：还没有可用帧，请先开始抓屏");
+            return;
+        }
+        final ProbeState state = ProbeState.get();
+        final String roi = intent == null ? null : intent.getStringExtra(EXTRA_OCR_ROI);
+        state.ocrBusy = true;
+        state.notifyChanged();
+        recognizeWithRoi(bitmap, roi, new ProbeOcr.Callback() {
+            @Override
+            public void onDone(ProbeOcr.Result result) {
+                try {
+                    applyOcrResult(result);
+                    File out = ocrDir();
+                    if (out != null) {
+                        File txt = new File(out, "latest.ocr.txt");
+                        writeText(txt, result.text);
+                        Log.i(TAG, "ocr latest ok: " + result.brief()
+                                + " roi=" + (roi == null ? "full" : roi)
+                                + " -> " + txt.getName());
+                    }
+                } finally {
+                    state.ocrBusy = false;
+                    state.notifyChanged();
+                    if (!capturing) {
+                        // 没有抓屏会话时服务只是被临时拉起来跑 OCR，跑完就退
+                        stopSelf();
+                    }
+                }
+            }
+
+            @Override
+            public void onError(Throwable t) {
+                reportError("OCR（当前帧）失败", t);
+                state.ocrBusy = false;
+                state.notifyChanged();
+                if (!capturing) {
+                    stopSelf();
+                }
+            }
+        });
+    }
+
+    /**
+     * 对已存的 PNG 批量跑 OCR（最近的 N 张）。
+     *
+     * <p>串行执行：ML Kit 单帧推理几百毫秒，并发反而抢 CPU、增加内存峰值。
+     * 每张的识别文本写到 frames/ocr/&lt;png名&gt;.ocr.txt，最后汇总一份 probe-ocr-summary.json。</p>
+     */
+    private void handleOcrBatch(Intent intent) {
+        File dir = framesDir(this);
+        if (dir == null || !dir.isDirectory()) {
+            ProbeState.get().setError("批量 OCR 失败：frames 目录不存在（先采集一些帧）");
+            return;
+        }
+        File[] all = dir.listFiles((d, name) -> name.endsWith(".png"));
+        if (all == null || all.length == 0) {
+            ProbeState.get().setError("批量 OCR 失败：目录里没有 PNG");
+            return;
+        }
+        int limit = intent.getIntExtra(EXTRA_OCR_LIMIT, DEFAULT_OCR_LIMIT);
+        if (limit < 1) {
+            limit = 1;
+        }
+        final String roi = intent.getStringExtra(EXTRA_OCR_ROI);
+        List<File> sorted = new ArrayList<>(Arrays.asList(all));
+        sorted.sort(Comparator.comparingLong(File::lastModified).reversed());
+        final List<File> targets = sorted.subList(0, Math.min(limit, sorted.size()));
+
+        ProbeState state = ProbeState.get();
+        state.ocrBusy = true;
+        state.ocrTotal = targets.size();
+        state.ocrDone = 0;
+        state.notifyChanged();
+        Log.i(TAG, "ocr batch start: " + targets.size() + " files roi="
+                + (roi == null || roi.isEmpty() ? "full" : roi));
+        ocrNext(targets, 0, roi);
+    }
+
+    private void ocrNext(final List<File> targets, final int index, final String roi) {
+        if (index >= targets.size()) {
+            ProbeState state = ProbeState.get();
+            state.ocrBusy = false;
+            state.notifyChanged();
+            Log.i(TAG, "ocr batch finished: " + targets.size() + " files");
+            if (!capturing) {
+                stopSelf();
+            }
+            return;
+        }
+        final File png = targets.get(index);
+        Bitmap bitmap;
+        try {
+            bitmap = BitmapFactory.decodeFile(png.getAbsolutePath());
+        } catch (Throwable t) {
+            reportError("解码失败: " + png.getName(), t);
+            bitmap = null;
+        }
+        if (bitmap == null) {
+            ProbeState.get().ocrDone = index + 1;
+            ProbeState.get().notifyChanged();
+            ocrNext(targets, index + 1, roi);
+            return;
+        }
+        recognizeWithRoi(bitmap, roi, new ProbeOcr.Callback() {
+            @Override
+            public void onDone(ProbeOcr.Result result) {
+                try {
+                    applyOcrResult(result);
+                    File out = ocrDir();
+                    if (out != null) {
+                        String suffix = (roi == null || roi.isEmpty()) ? "" : ".roi";
+                        String baseName = png.getName().replaceAll("\\.png$", "") + suffix;
+                        writeText(new File(out, baseName + ".ocr.txt"), result.text);
+                        writeItemsJson(out, baseName, result.text);
+                    }
+                    Log.i(TAG, "ocr " + (index + 1) + "/" + targets.size()
+                            + " " + png.getName() + " -> " + result.brief());
+                } finally {
+                    ProbeState.get().ocrDone = index + 1;
+                    ProbeState.get().notifyChanged();
+                    ocrNext(targets, index + 1, roi);
+                }
+            }
+
+            @Override
+            public void onError(Throwable t) {
+                reportError("OCR 失败: " + png.getName(), t);
+                ProbeState.get().ocrDone = index + 1;
+                ProbeState.get().notifyChanged();
+                ocrNext(targets, index + 1, roi);
+            }
+        });
+    }
+
+    /**
+     * 按 ROI 识别，支持**多个区域**（用 {@code ';'} 分隔多个 {@code "l,t,r,b"}）。
+     *
+     * <p>为什么要多区域：掉落面板是双列布局，整块识别会把左右两列的行粘在同一行
+     * （实测：`L6 x1 XMP 能量炮 L5 x1 XMP 能量炮` 被并成一行，还出现 `L4 x3` → `2L43` 的错乱）。
+     * 拆成「标题 / 左列 / 右列」分别识别，行结构就干净了。</p>
+     *
+     * <p>Bitmap 的回收责任收在这里：源图与各子图都由本方法释放。</p>
+     */
+    private void recognizeWithRoi(final Bitmap source, String roiSpec, final ProbeOcr.Callback callback) {
+        final List<float[]> rects = parseRoi(roiSpec);
+        if (rects.isEmpty()) {
+            ProbeOcr.get().recognize(source, 0, new ProbeOcr.Callback() {
+                @Override
+                public void onDone(ProbeOcr.Result result) {
+                    safeRecycle(source);
+                    callback.onDone(result);
+                }
+
+                @Override
+                public void onError(Throwable t) {
+                    safeRecycle(source);
+                    callback.onError(t);
+                }
+            });
+            return;
+        }
+        recognizeRegions(source, rects, 0, new StringBuilder(), 0, 0L, callback);
+    }
+
+    private void recognizeRegions(final Bitmap source, final List<float[]> rects, final int index,
+                                  final StringBuilder acc, final int linesSoFar, final long costSoFar,
+                                  final ProbeOcr.Callback callback) {
+        if (index >= rects.size()) {
+            safeRecycle(source);
+            callback.onDone(ProbeOcr.Result.combined(acc.toString(), linesSoFar, costSoFar));
+            return;
+        }
+        final Bitmap crop;
+        try {
+            crop = cropOne(source, rects.get(index));
+        } catch (Throwable t) {
+            safeRecycle(source);
+            callback.onError(t);
+            return;
+        }
+        final boolean separate = crop != source;
+        ProbeOcr.get().recognize(crop, 0, new ProbeOcr.Callback() {
+            @Override
+            public void onDone(ProbeOcr.Result r) {
+                if (separate) {
+                    safeRecycle(crop);
+                }
+                if (acc.length() > 0) {
+                    acc.append('\n');
+                }
+                acc.append("[roi").append(index + 1).append("] ").append(r.text);
+                recognizeRegions(source, rects, index + 1, acc,
+                        linesSoFar + r.lines, costSoFar + r.costMs, callback);
+            }
+
+            @Override
+            public void onError(Throwable t) {
+                if (separate) {
+                    safeRecycle(crop);
+                }
+                safeRecycle(source);
+                callback.onError(t);
+            }
+        });
+    }
+
+    /** 解析 ROI 规格：分号分隔多个 {@code "l,t,r,b"}（0~1 比例）；非法项跳过。 */
+    private List<float[]> parseRoi(String roiSpec) {
+        List<float[]> out = new ArrayList<>();
+        if (roiSpec == null || roiSpec.trim().isEmpty()) {
+            return out;
+        }
+        for (String part : roiSpec.split(";")) {
+            String[] p = part.trim().split(",");
+            if (p.length != 4) {
+                Log.w(TAG, "跳过非法 ROI: " + part);
+                continue;
+            }
+            try {
+                float l = clamp01(Float.parseFloat(p[0].trim()));
+                float t = clamp01(Float.parseFloat(p[1].trim()));
+                float r = clamp01(Float.parseFloat(p[2].trim()));
+                float b = clamp01(Float.parseFloat(p[3].trim()));
+                if (r <= l || b <= t) {
+                    Log.w(TAG, "跳过空 ROI: " + part);
+                    continue;
+                }
+                out.add(new float[]{l, t, r, b});
+            } catch (NumberFormatException e) {
+                Log.w(TAG, "跳过非法 ROI 数值: " + part);
+            }
+        }
+        return out;
+    }
+
+    private static float clamp01(float v) {
+        if (v < 0f) {
+            return 0f;
+        }
+        return Math.min(v, 1f);
+    }
+
+    /** 按比例裁剪；参数退化为全图时原样返回源图。 */
+    private Bitmap cropOne(Bitmap src, float[] f) {
+        int w0 = src.getWidth();
+        int h0 = src.getHeight();
+        int x = Math.max(0, Math.round(f[0] * w0));
+        int y = Math.max(0, Math.round(f[1] * h0));
+        int w = Math.min(w0 - x, Math.round((f[2] - f[0]) * w0));
+        int h = Math.min(h0 - y, Math.round((f[3] - f[1]) * h0));
+        if (w <= 0 || h <= 0) {
+            return src;
+        }
+        if (x == 0 && y == 0 && w == w0 && h == h0) {
+            return src;
+        }
+        return Bitmap.createBitmap(src, x, y, w, h);
+    }
+
+    private static void safeRecycle(Bitmap bitmap) {
+        if (bitmap == null || bitmap.isRecycled()) {
+            return;
+        }
+        try {
+            bitmap.recycle();
+        } catch (Throwable t) {
+            Log.w(TAG, "bitmap recycle failed", t);
+        }
+    }
+
+    private void applyOcrResult(ProbeOcr.Result result) {
+        ProbeState state = ProbeState.get();
+        state.lastOcrLines = result.lines;
+        state.lastOcrCostMs = result.costMs;
+        String text = result.text;
+        if (text.length() > 400) {
+            text = text.substring(0, 400) + "…";
+        }
+        state.lastOcrText = text;
+        state.notifyChanged();
+    }
+
+    /** frames/ocr 目录，按需创建。 */
+    private File ocrDir() {
+        File base = framesDir(this);
+        if (base == null) {
+            return null;
+        }
+        File dir = new File(base, "ocr");
+        if (!dir.isDirectory() && !dir.mkdirs() && !dir.isDirectory()) {
+            return null;
+        }
+        return dir;
+    }
+
+    /**
+     * 把 OCR 原文解析成结构化物品并落成 JSON。
+     *
+     * <p>后处理（图标噪声剥离 / 行锚点合并 / 词表纠错）全部在 {@link PanelParser} 里做，
+     * 这里只负责输出。面板类型（BASE/BONUS/BOUNTY）一并写出，供统计侧区分
+     * 「原始掉落」与「画符奖励」（ADR-011）。</p>
+     */
+    private void writeItemsJson(File outDir, String baseName, String rawText) {
+        try {
+            PanelParser.Result parsed = PanelParser.parse(rawText);
+            StringBuilder sb = new StringBuilder(256);
+            sb.append("{\n");
+            sb.append("  \"panelType\": \"").append(parsed.type.name()).append("\",\n");
+            sb.append("  \"hackMode\": \"").append(parsed.mode.name()).append("\",\n");
+            sb.append("  \"header\": ").append(jsonStr(parsed.header)).append(",\n");
+            sb.append("  \"itemCount\": ").append(parsed.items.size()).append(",\n");
+            sb.append("  \"items\": [");
+            for (int i = 0; i < parsed.items.size(); i++) {
+                PanelParser.Item it = parsed.items.get(i);
+                sb.append(i == 0 ? "\n" : ",\n");
+                sb.append("    {\"level\": ").append(jsonStr(it.level))
+                        .append(", \"count\": ").append(jsonStr(it.count))
+                        .append(", \"name\": ").append(jsonStr(it.name))
+                        .append(", \"raw\": ").append(jsonStr(it.rawName))
+                        .append(", \"corrected\": ").append(it.corrected).append('}');
+            }
+            sb.append(parsed.items.isEmpty() ? "]\n}\n" : "\n  ]\n}\n");
+            writeText(new File(outDir, baseName + ".items.json"), sb.toString());
+            Log.i(TAG, "items " + baseName + " type=" + parsed.type
+                    + " header=" + parsed.header + " count=" + parsed.items.size());
+        } catch (Throwable t) {
+            reportError("写物品 JSON 失败: " + baseName, t);
+        }
+    }
+
+    /** 最小 JSON 字符串转义（只处理本类会出现的字符）。 */
+    private static String jsonStr(String s) {
+        if (s == null) {
+            return "null";
+        }
+        StringBuilder sb = new StringBuilder(s.length() + 2);
+        sb.append('"');
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            switch (c) {
+                case '"':
+                    sb.append("\\\"");
+                    break;
+                case '\\':
+                    sb.append("\\\\");
+                    break;
+                case '\n':
+                    sb.append("\\n");
+                    break;
+                case '\r':
+                    sb.append("\\r");
+                    break;
+                case '\t':
+                    sb.append("\\t");
+                    break;
+                default:
+                    if (c < 0x20) {
+                        sb.append(String.format(Locale.US, "\\u%04x", (int) c));
+                    } else {
+                        sb.append(c);
+                    }
+            }
+        }
+        sb.append('"');
+        return sb.toString();
+    }
+
+    private void writeText(File file, String content) {
+        FileOutputStream fos = null;
+        try {
+            fos = new FileOutputStream(file);
+            fos.write((content == null ? "" : content).getBytes(StandardCharsets.UTF_8));
+            fos.flush();
+        } catch (Throwable t) {
+            reportError("写 OCR 文本失败: " + file.getName(), t);
+        } finally {
+            if (fos != null) {
+                try {
+                    fos.close();
+                } catch (Throwable t) {
+                    Log.w(TAG, "close ocr stream failed", t);
+                }
+            }
+        }
+    }
+
+    private void handleWriteReport() {
+        postToIo(new Runnable() {
+            @Override
+            public void run() {
+                File file = ProbeReport.write(CaptureService.this);
+                if (file != null) {
+                    Log.i(TAG, "report ok: " + file.getAbsolutePath());
+                }
+                if (!capturing) {
+                    // 没有抓屏会话时服务只是被临时拉起来写报告，写完就走
+                    stopSelf();
+                }
+            }
+        });
+    }
+
+    /** 优先丢到 IO 线程；IO 线程不可用（服务刚被拉起）时退回主线程，任务本身都很快。 */
+    private void postToIo(Runnable task) {
+        ensureIoThread();
+        Handler handler = ioHandler;
+        if (handler == null || !handler.post(task)) {
+            mainHandler.post(task);
+        }
+    }
+
+    /* ===================== 启动抓屏 ===================== */
+
+    private void startCapture(int resultCode, Intent resultData) {
+        if (resultData == null || resultCode != Activity.RESULT_OK) {
+            throw new IllegalArgumentException("屏幕录制授权数据缺失（resultCode=" + resultCode + "）");
+        }
+        if (capturing) {
+            stopCaptureInternal("restart");
+        }
+        ensureCaptureThread();
+        ensureIoThread();
+
+        WindowManager windowManager = getSystemService(WindowManager.class);
+        if (windowManager == null) {
+            throw new IllegalStateException("WindowManager 不可用");
+        }
+        Rect bounds = windowManager.getMaximumWindowMetrics().getBounds();
+        int width = bounds.width();
+        int height = bounds.height();
+        int densityDpi = getResources().getDisplayMetrics().densityDpi;
+        if (width <= 0 || height <= 0) {
+            throw new IllegalStateException("屏幕尺寸异常: " + width + "x" + height);
+        }
+        if (densityDpi <= 0) {
+            densityDpi = 320;
+        }
+
+        projectionManager = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
+        if (projectionManager == null) {
+            throw new IllegalStateException("MediaProjectionManager 不可用");
+        }
+
+        // 注意：整屏（而非单个 App）由 Activity 侧的 createScreenCaptureIntent(config) 决定；
+        // 这里拿到的 token 已经是「整屏」授权，直接用两参 getMediaProjection 即可。
+        projection = projectionManager.getMediaProjection(resultCode, resultData);
+        if (projection == null) {
+            throw new IllegalStateException("getMediaProjection 返回 null（授权可能已失效或已用过）");
+        }
+
+        // ★ Android 14+ 必须在 createVirtualDisplay 之前注册回调，否则抛 SecurityException
+        projectionCallback = new MediaProjection.Callback() {
+            @Override
+            public void onStop() {
+                onProjectionStopped();
+            }
+        };
+        projection.registerCallback(projectionCallback, mainHandler);
+
+        imageReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2);
+        imageReader.setOnImageAvailableListener(imageListener, captureHandler);
+
+        virtualDisplay = projection.createVirtualDisplay(
+                VIRTUAL_DISPLAY_NAME,
+                width,
+                height,
+                densityDpi,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                imageReader.getSurface(),
+                null,
+                captureHandler);
+        if (virtualDisplay == null) {
+            throw new IllegalStateException("createVirtualDisplay 返回 null");
+        }
+
+        // 重置帧计数与缓存
+        framesProcessed = 0L;
+        lastProcessedFrameMs = 0L;
+        fpsWindowStartMs = SystemClock.elapsedRealtime();
+        fpsWindowFrames = 0L;
+        lastReportMs = 0L;
+        lastBatteryReadMs = 0L;
+        lastCpuSampleWallMs = 0L;
+        lastCpuSampleCpuMs = 0L;
+        synchronized (frameLock) {
+            frameBytes = null;
+            frameBytesLen = 0;
+        }
+
+        capturing = true;
+
+        ProbeState state = ProbeState.get();
+        state.capturing = true;
+        state.sourceWidth = width;
+        state.sourceHeight = height;
+        state.virtualWidth = width;
+        state.virtualHeight = height;
+        state.densityDpi = densityDpi;
+        state.frames = 0L;
+        state.fps = 0f;
+        state.meanLuma = 0f;
+        state.lumaStdDev = 0f;
+        state.distinctColors = 0;
+        state.blackSuspected = false;
+        state.startedAtMs = System.currentTimeMillis();
+        state.lastFrameAtMs = 0L;
+        state.thermalStatus = readThermalStatus();
+        state.cpuPercent = 0f;
+        state.batteryTempC = readBatteryTempC();
+        state.notifyChanged();
+
+        Log.i(TAG, "capture started: " + width + "x" + height + " dpi=" + densityDpi);
+    }
+
+    /** 系统/用户撤销投影时回调（主线程）。 */
+    private void onProjectionStopped() {
+        if (!capturing && projection == null) {
+            return;
+        }
+        Log.i(TAG, "projection stopped by system/user");
+        stopCaptureInternal("projection-stopped");
+        stopForegroundBestEffort();
+        stopSelf();
+    }
+
+    /* ===================== 帧处理 ===================== */
+
+    private void handleImage(ImageReader reader) {
+        Image image = null;
+        try {
+            image = reader.acquireLatestImage();
+            if (image == null) {
+                return;
+            }
+            if (!capturing) {
+                // 正在停止：只要保证 finally 里 close 掉即可
+                return;
+            }
+            long nowMs = SystemClock.elapsedRealtime();
+            if (lastProcessedFrameMs != 0L && nowMs - lastProcessedFrameMs < FRAME_INTERVAL_MS) {
+                // 节流：多余帧直接丢弃（finally close）
+                return;
+            }
+            lastProcessedFrameMs = nowMs;
+
+            Image.Plane plane = image.getPlanes()[0];
+            ByteBuffer buffer = plane.getBuffer();
+            int rowStride = plane.getRowStride();
+            int pixelStride = plane.getPixelStride();
+            int width = image.getWidth();
+            int height = image.getHeight();
+            if (rowStride <= 0 || pixelStride <= 0 || width <= 0 || height <= 0) {
+                return;
+            }
+
+            FrameStats stats = analyzeFrame(buffer, width, height, rowStride, pixelStride);
+            cacheLatestFrame(buffer, rowStride, pixelStride, width, height);
+
+            framesProcessed++;
+            fpsWindowFrames++;
+            float windowFps = 0f;
+            long windowMs = nowMs - fpsWindowStartMs;
+            if (windowMs >= FPS_WINDOW_MS) {
+                windowFps = fpsWindowFrames * 1000f / windowMs;
+                fpsWindowFrames = 0L;
+                fpsWindowStartMs = nowMs;
+            }
+            updateState(stats, nowMs, windowFps);
+            maybeRecordFrame(nowMs);
+            maybeWriteReport(nowMs);
+        } catch (Throwable t) {
+            reportError("处理帧失败", t);
+        } finally {
+            if (image != null) {
+                try {
+                    image.close();
+                } catch (Throwable t) {
+                    Log.w(TAG, "image.close failed", t);
+                }
+            }
+        }
+    }
+
+    /**
+     * 在采样网格（步长 {@link #SAMPLE_STEP}）上统计亮度均值/标准差与去重颜色数。
+     *
+     * <p>RGBA_8888 的 plane 是字节流：R、G、B、A 各 1 字节。这里显式按字节还原 ARGB，
+     * 同时兼容 rowStride（行尾 padding）与 pixelStride（像素跨距）不为 4 的机型。</p>
+     */
+    private FrameStats analyzeFrame(ByteBuffer buffer, int width, int height, int rowStride, int pixelStride) {
+        final int limit = buffer.limit();
+        final Set<Integer> colors = new HashSet<>();
+        double sumLuma = 0.0;
+        double sumLumaSq = 0.0;
+        long sampleCount = 0L;
+
+        for (int y = 0; y < height; y += SAMPLE_STEP) {
+            int rowBase = y * rowStride;
+            for (int x = 0; x < width; x += SAMPLE_STEP) {
+                int offset = rowBase + x * pixelStride;
+                if (offset < 0 || offset + 3 >= limit) {
+                    continue;
+                }
+                int r = buffer.get(offset) & 0xFF;
+                int g = buffer.get(offset + 1) & 0xFF;
+                int b = buffer.get(offset + 2) & 0xFF;
+                float luma = 0.299f * r + 0.587f * g + 0.114f * b;
+                sumLuma += luma;
+                sumLumaSq += (double) luma * luma;
+                sampleCount++;
+                if (colors.size() < DISTINCT_COLOR_LIMIT) {
+                    colors.add(0xFF000000 | (r << 16) | (g << 8) | b);
+                }
+            }
+        }
+
+        if (sampleCount == 0L) {
+            return new FrameStats(0f, 0f, 0);
+        }
+        float mean = (float) (sumLuma / sampleCount);
+        double meanSq = sumLumaSq / sampleCount;
+        double variance = meanSq - (double) mean * mean;
+        if (variance < 0.0) {
+            variance = 0.0;
+        }
+        return new FrameStats(mean, (float) Math.sqrt(variance), colors.size());
+    }
+
+    /** 把最近一帧的原始字节拷进复用缓存，供「保存一帧 / 连拍」构建 Bitmap。 */
+    private void cacheLatestFrame(ByteBuffer buffer, int rowStride, int pixelStride, int width, int height) {
+        int needed = rowStride * height;
+        if (needed <= 0) {
+            return;
+        }
+        synchronized (frameLock) {
+            if (frameBytes == null || frameBytes.length != needed) {
+                frameBytes = new byte[needed];
+            }
+            ByteBuffer src = buffer.duplicate();
+            src.position(0);
+            int available = Math.min(src.remaining(), needed);
+            if (available > 0) {
+                src.get(frameBytes, 0, available);
+            }
+            if (available < needed) {
+                // 个别机型最后一行的 buffer 会比 rowStride*height 短，补 0 保证后续整块可读
+                Arrays.fill(frameBytes, available, needed, (byte) 0);
+            }
+            frameRowStride = rowStride;
+            framePixelStride = pixelStride;
+            frameWidth = width;
+            frameHeight = height;
+            frameBytesLen = needed;
+        }
+    }
+
+    private void updateState(FrameStats stats, long nowMs, float windowFps) {
+        ProbeState state = ProbeState.get();
+        state.frames = framesProcessed;
+        if (windowFps > 0f) {
+            float previous = state.fps;
+            state.fps = previous <= 0f ? windowFps : (previous * 0.6f + windowFps * 0.4f);
+        }
+        state.meanLuma = stats.meanLuma;
+        state.lumaStdDev = stats.stdDev;
+        state.distinctColors = stats.distinctColors;
+        state.blackSuspected = stats.meanLuma < 3.0f && stats.distinctColors <= 4;
+        state.lastFrameAtMs = System.currentTimeMillis();
+        state.thermalStatus = readThermalStatus();
+        state.cpuPercent = sampleCpuPercent(nowMs);
+        if (lastBatteryReadMs == 0L || nowMs - lastBatteryReadMs >= BATTERY_READ_INTERVAL_MS) {
+            lastBatteryReadMs = nowMs;
+            state.batteryTempC = readBatteryTempC();
+        }
+        state.notifyChanged();
+    }
+
+    private void maybeWriteReport(long nowMs) {
+        if (lastReportMs != 0L && nowMs - lastReportMs < REPORT_INTERVAL_MS) {
+            return;
+        }
+        lastReportMs = nowMs;
+        try {
+            ProbeReport.write(this);
+        } catch (Throwable t) {
+            reportError("自动写报告失败", t);
+        }
+    }
+
+    /* ===================== 保存 PNG ===================== */
+
+    /** 把最近一帧落盘成 PNG；失败返回 null 并记录 lastError。 */
+    private File saveLatestFrame() {
+        Bitmap bitmap = null;
+        FileOutputStream fos = null;
+        try {
+            bitmap = buildBitmapFromCache();
+            if (bitmap == null) {
+                ProbeState.get().setError("还没有可用帧：请先开始抓屏并等待 1 秒");
+                return null;
+            }
+            File dir = framesDir(this);
+            if (dir == null) {
+                ProbeState.get().setError("保存 PNG 失败：外部存储目录不可用");
+                return null;
+            }
+            if (!dir.isDirectory() && !dir.mkdirs() && !dir.isDirectory()) {
+                ProbeState.get().setError("保存 PNG 失败：无法创建目录 " + dir.getAbsolutePath());
+                return null;
+            }
+            File file = new File(dir, nextPngName(dir));
+            fos = new FileOutputStream(file);
+            if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, fos)) {
+                throw new IllegalStateException("PNG 压缩失败");
+            }
+            fos.flush();
+
+            ProbeState state = ProbeState.get();
+            state.savedPngs = state.savedPngs + 1;
+            state.lastSavedPngPath = file.getAbsolutePath();
+            state.notifyChanged();
+            Log.i(TAG, "frame saved: " + file.getAbsolutePath());
+            return file;
+        } catch (Throwable t) {
+            reportError("保存 PNG 失败", t);
+            return null;
+        } finally {
+            if (fos != null) {
+                try {
+                    fos.close();
+                } catch (Throwable t) {
+                    Log.w(TAG, "close png stream failed", t);
+                }
+            }
+            if (bitmap != null) {
+                try {
+                    bitmap.recycle();
+                } catch (Throwable t) {
+                    Log.w(TAG, "recycle bitmap failed", t);
+                }
+            }
+        }
+    }
+
+    /**
+     * 由原始帧缓存构建 Bitmap。
+     *
+     * <p>快路径：pixelStride==4 且 rowStride==width*4 时直接 copyPixelsFromBuffer（记得 position 归零）；
+     * 慢路径：逐行按 rowStride 对齐重建 int[]，避免行尾 padding 导致花屏。</p>
+     */
+    private Bitmap buildBitmapFromCache() {
+        synchronized (frameLock) {
+            if (frameBytes == null || frameBytesLen <= 0 || frameWidth <= 0 || frameHeight <= 0) {
+                return null;
+            }
+            int width = frameWidth;
+            int height = frameHeight;
+            int rowStride = frameRowStride;
+            int pixelStride = framePixelStride;
+            int length = frameBytesLen;
+
+            if (pixelStride == 4 && rowStride == width * 4 && length >= rowStride * height) {
+                Bitmap bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+                ByteBuffer buffer = ByteBuffer.wrap(frameBytes);
+                buffer.position(0);
+                buffer.limit(rowStride * height);
+                bitmap.copyPixelsFromBuffer(buffer);
+                return bitmap;
+            }
+
+            int[] colors = new int[width * height];
+            for (int y = 0; y < height; y++) {
+                int rowBase = y * rowStride;
+                int outBase = y * width;
+                for (int x = 0; x < width; x++) {
+                    int offset = rowBase + x * pixelStride;
+                    if (offset < 0 || offset + 3 >= length) {
+                        colors[outBase + x] = 0xFF000000;
+                        continue;
+                    }
+                    int r = frameBytes[offset] & 0xFF;
+                    int g = frameBytes[offset + 1] & 0xFF;
+                    int b = frameBytes[offset + 2] & 0xFF;
+                    int a = frameBytes[offset + 3] & 0xFF;
+                    colors[outBase + x] = (a << 24) | (r << 16) | (g << 8) | b;
+                }
+            }
+            return Bitmap.createBitmap(colors, 0, width, width, height, Bitmap.Config.ARGB_8888);
+        }
+    }
+
+    private static String nextPngName(File dir) {
+        String stamp = new SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(new Date());
+        String name = "frame_" + stamp + ".png";
+        int index = 1;
+        while (new File(dir, name).exists() && index < 1000) {
+            name = "frame_" + stamp + "_" + index + ".png";
+            index++;
+        }
+        return name;
+    }
+
+    /* ===================== 传感器读取 ===================== */
+
+    private int readThermalStatus() {
+        try {
+            PowerManager powerManager = getSystemService(PowerManager.class);
+            if (powerManager == null) {
+                return -1;
+            }
+            return powerManager.getCurrentThermalStatus();
+        } catch (Throwable t) {
+            Log.w(TAG, "read thermal status failed", t);
+            return -1;
+        }
+    }
+
+    private float readBatteryTempC() {
+        try {
+            Intent battery = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            if (battery == null) {
+                return Float.NaN;
+            }
+            int tenths = battery.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Integer.MIN_VALUE);
+            if (tenths == Integer.MIN_VALUE || tenths == 0) {
+                return Float.NaN;
+            }
+            return tenths / 10.0f;
+        } catch (Throwable t) {
+            Log.w(TAG, "read battery temperature failed", t);
+            return Float.NaN;
+        }
+    }
+
+    /** 用两次 Process.getElapsedCpuTime() 的差 / 墙钟差估算进程 CPU 占比。 */
+    private float sampleCpuPercent(long nowWallMs) {
+        try {
+            long cpuMs = android.os.Process.getElapsedCpuTime();
+            if (lastCpuSampleWallMs == 0L) {
+                lastCpuSampleWallMs = nowWallMs;
+                lastCpuSampleCpuMs = cpuMs;
+                return 0f;
+            }
+            long deltaCpu = cpuMs - lastCpuSampleCpuMs;
+            long deltaWall = nowWallMs - lastCpuSampleWallMs;
+            lastCpuSampleWallMs = nowWallMs;
+            lastCpuSampleCpuMs = cpuMs;
+            if (deltaWall <= 0L || deltaCpu < 0L) {
+                return ProbeState.get().cpuPercent;
+            }
+            float percent = 100f * deltaCpu / deltaWall;
+            if (percent > 800f) {
+                percent = 800f;
+            }
+            return percent;
+        } catch (Throwable t) {
+            Log.w(TAG, "sample cpu failed", t);
+            return ProbeState.get().cpuPercent;
+        }
+    }
+
+    /* ===================== 清理 ===================== */
+
+    private synchronized void stopCaptureInternal(String reason) {
+        capturing = false;
+        // 抓屏一停，连续采集必须一起停（否则状态会显示“在采集中”但永远不出帧）
+        if (recording) {
+            recording = false;
+            ProbeState.get().recording = false;
+            Log.i(TAG, "record auto-stopped with capture: frames=" + recordedFrames);
+        }
+
+        // 1) VirtualDisplay
+        VirtualDisplay display = virtualDisplay;
+        virtualDisplay = null;
+        if (display != null) {
+            try {
+                display.release();
+            } catch (Throwable t) {
+                reportError("释放 VirtualDisplay 失败", t);
+            }
+        }
+
+        // 2) ImageReader
+        ImageReader reader = imageReader;
+        imageReader = null;
+        if (reader != null) {
+            try {
+                reader.setOnImageAvailableListener(null, null);
+            } catch (Throwable t) {
+                reportError("解绑 ImageReader 监听失败", t);
+            }
+            try {
+                reader.close();
+            } catch (Throwable t) {
+                reportError("关闭 ImageReader 失败", t);
+            }
+        }
+
+        // 3) projection.stop()
+        MediaProjection currentProjection = projection;
+        MediaProjection.Callback currentCallback = projectionCallback;
+        projection = null;
+        projectionCallback = null;
+        if (currentProjection != null) {
+            try {
+                currentProjection.stop();
+            } catch (Throwable t) {
+                reportError("projection.stop 失败", t);
+            }
+            // 4) unregisterCallback
+            if (currentCallback != null) {
+                try {
+                    currentProjection.unregisterCallback(currentCallback);
+                } catch (Throwable t) {
+                    reportError("unregisterCallback 失败", t);
+                }
+            }
+        }
+
+        // 5) 停线程
+        if (captureThread != null) {
+            try {
+                captureThread.quitSafely();
+            } catch (Throwable t) {
+                Log.w(TAG, "quit capture thread failed", t);
+            }
+            captureThread = null;
+            captureHandler = null;
+        }
+        if (ioThread != null) {
+            try {
+                ioThread.quitSafely();
+            } catch (Throwable t) {
+                Log.w(TAG, "quit io thread failed", t);
+            }
+            ioThread = null;
+            ioHandler = null;
+        }
+
+        synchronized (frameLock) {
+            frameBytes = null;
+            frameBytesLen = 0;
+        }
+
+        ProbeState state = ProbeState.get();
+        state.capturing = false;
+        state.fps = 0f;
+        state.virtualWidth = 0;
+        state.virtualHeight = 0;
+        state.notifyChanged();
+
+        Log.i(TAG, "capture stopped: " + reason);
+    }
+
+    private void stopForegroundBestEffort() {
+        try {
+            stopForeground(STOP_FOREGROUND_REMOVE);
+        } catch (Throwable t) {
+            Log.w(TAG, "stopForeground failed", t);
+        }
+    }
+
+    private void ensureCaptureThread() {
+        if (captureThread == null || !captureThread.isAlive()) {
+            captureThread = new HandlerThread("m0-capture");
+            captureThread.start();
+            captureHandler = new Handler(captureThread.getLooper());
+        }
+    }
+
+    private void ensureIoThread() {
+        if (ioThread == null || !ioThread.isAlive()) {
+            ioThread = new HandlerThread("m0-io");
+            ioThread.start();
+            ioHandler = new Handler(ioThread.getLooper());
+        }
+    }
+
+    /* ===================== 通知 ===================== */
+
+    private void startForegroundInternal() {
+        Notification notification = buildNotification();
+        if (Build.VERSION.SDK_INT >= 34) {
+            startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
+        } else {
+            startForeground(NOTIF_ID, notification);
+        }
+    }
+
+    private Notification buildNotification() {
+        ensureNotificationChannel();
+        PendingIntent contentIntent = PendingIntent.getActivity(
+                this,
+                0,
+                new Intent(this, ProbeActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        return new Notification.Builder(this, CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.ic_menu_camera)
+                .setContentTitle("抓屏探针 / Capture probe")
+                .setContentText("正在采集屏幕帧 / Capturing frames")
+                .setOngoing(true)
+                .setShowWhen(false)
+                .setContentIntent(contentIntent)
+                .build();
+    }
+
+    private void ensureNotificationChannel() {
+        NotificationManager manager = getSystemService(NotificationManager.class);
+        if (manager == null) {
+            return;
+        }
+        if (manager.getNotificationChannel(CHANNEL_ID) != null) {
+            return;
+        }
+        NotificationChannel channel = new NotificationChannel(
+                CHANNEL_ID,
+                "抓屏探针 / Capture probe",
+                NotificationManager.IMPORTANCE_LOW);
+        channel.setDescription("MediaProjection 抓屏前台服务");
+        channel.setShowBadge(false);
+        manager.createNotificationChannel(channel);
+    }
+
+    /* ===================== 工具 ===================== */
+
+    /** PNG 帧目录：{@code <external-files>/probe/frames}。 */
+    public static File framesDir(Context context) {
+        File root = ProbeReport.probeDir(context);
+        return root == null ? null : new File(root, "frames");
+    }
+
+    private void reportError(String what, Throwable throwable) {
+        String message = what;
+        if (throwable != null) {
+            message = message + ": " + throwable.getClass().getSimpleName();
+            if (throwable.getMessage() != null) {
+                message = message + " " + throwable.getMessage();
+            }
+        }
+        try {
+            Log.e(TAG, message, throwable);
+        } catch (Throwable ignored) {
+            // Log 本身不该影响业务
+        }
+        try {
+            ProbeState.get().setError(message);
+        } catch (Throwable ignored) {
+            // 状态写入失败时不再递归处理
+        }
+    }
+
+    /** 一次帧统计的结果。 */
+    private static final class FrameStats {
+        final float meanLuma;
+        final float stdDev;
+        final int distinctColors;
+
+        FrameStats(float meanLuma, float stdDev, int distinctColors) {
+            this.meanLuma = meanLuma;
+            this.stdDev = stdDev;
+            this.distinctColors = distinctColors;
+        }
+    }
+}

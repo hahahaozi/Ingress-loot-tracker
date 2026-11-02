@@ -1,0 +1,416 @@
+package io.loottracker.ingress;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * 把 ML Kit 的原始 OCR 文本解析成结构化的掉落物品。
+ *
+ * <p><b>为什么需要这一层</b>：裸 OCR 的字段级准确率只有 83.5%（8 面板 27 物品实测），
+ * 错误高度集中在三类文本问题上，全部可以在这一层修掉：</p>
+ * <ol>
+ *   <li><b>图标噪声</b>：物品图标常被识别成乱码，混在行首（{@code AL5x1}、{@code 中L4x1}、
+ *       {@code 色L4x3}、{@code |令L4x1}、{@code *」L6x1}）。规则：截掉第一个 {@code L<数字>}
+ *       （或 {@code x<数字>}）之前的所有字符。</li>
+ *   <li><b>行被拆开</b>：{@code AL5x1} 与 {@code XMP 能量炮} 分属两行。规则：某行有等级+数量
+ *       但没有名称时，把紧邻的纯文本行接上来（行锚点合并）。</li>
+ *   <li><b>生僻字/艺术字识别错</b>：{@code 共报器 → 共振器}、{@code 量炮 → 能量炮}。
+ *       规则：与官方物品词表做编辑距离就近匹配。</li>
+ * </ol>
+ *
+ * <p>词表来自参考工程的 {@code Docs/GAME_TEXT_TRANSLATIONS_ALL.csv}（官方中英对照）。</p>
+ */
+public final class PanelParser {
+
+    private static final String TAG = "M0_PROBE";
+
+    /** hack 模式（与面板类型正交，见 ADR-013）。 */
+    public enum HackMode {
+        /** 现场 hack。 */
+        ONSITE,
+        /** 无人机入侵（drone）。 */
+        DRONE,
+        /** 无法判定。 */
+        UNKNOWN
+    }
+
+    /** 面板类型（决定统计口径，见 ADR-010/ADR-011）。 */
+    public enum PanelType {
+        /** 原本掉落面板：标题是传送门名。 */
+        BASE,
+        /** 画符奖励面板：标题是「奖励物品:」/「获得物品:」/「Gained:」。 */
+        BONUS,
+        /** 小目标（Bounty Claimed）等非 hack 面板。 */
+        BOUNTY,
+        /** 无法判定。 */
+        UNKNOWN
+    }
+
+    /** 一件掉落物品。 */
+    public static final class Item {
+        public final String level;    // "L4" 或 ""（无等级物品）
+        public final String count;    // "x1"
+        public final String name;     // 规范化后的名称
+        public final String rawName;  // 纠错前的原始名称
+        public final boolean corrected;
+
+        Item(String level, String count, String name, String rawName, boolean corrected) {
+            this.level = level;
+            this.count = count;
+            this.name = name;
+            this.rawName = rawName;
+            this.corrected = corrected;
+        }
+
+        @Override
+        public String toString() {
+            return (level.isEmpty() ? "" : level + " ") + count + " " + name;
+        }
+    }
+
+    /** 一个面板的解析结果。 */
+    public static final class Result {
+        public final PanelType type;
+        /** 与面板类型正交：现场 / 无人机。 */
+        public final HackMode mode;
+        public final String header;
+        public final List<Item> items;
+
+        Result(PanelType type, HackMode mode, String header, List<Item> items) {
+            this.type = type;
+            this.mode = mode;
+            this.header = header;
+            this.items = items;
+        }
+    }
+
+    /**
+     * 官方物品词表（英 + 简中）。
+     *
+     * <p>注意：部分 mod 在中文客户端里保持英文（Power Cube / Turret / Heat Sink / Link Amp /
+     * Portal Key / Hypercube / Force Amp / ITO EN / ADA Refactor / Jarvis Virus），
+     * 所以中英两套都要收，不能只收中文。</p>
+     */
+    private static final String[] VOCAB = {
+            "Resonator", "共振器",
+            "XMP Burster", "XMP 能量炮",
+            "Ultra Strike", "破甲弹",
+            "Power Cube",
+            "Portal Shield", "能量塔护盾",
+            "Aegis Shield", "埃癸斯盾",
+            "Turret",
+            "Force Amp",
+            "Heat Sink",
+            "Multi-Hack", "多次入侵模组",
+            "Link Amp",
+            "SoftBank Ultra Link", "SoftBank 超连结",
+            "ITO EN Transmuter (+)", "ITO EN Transmuter (-)",
+            "Portal Key",
+            "Hypercube",
+            "ADA Refactor",
+            "JARVIS Virus", "Jarvis Virus",
+            "Capsule", "储存胶囊",
+            "Kinetic Capsule", "动能储存胶囊",
+            "Media", "媒体",
+            "Battle Beacon", "战斗信号灯",
+            "Apex",
+    };
+
+    /** 规范化后的词表（归一化串 → 展示名）。 */
+    private static final List<String[]> VOCAB_NORM = buildVocab();
+
+    private static List<String[]> buildVocab() {
+        List<String[]> out = new ArrayList<>();
+        for (String v : VOCAB) {
+            String n = normalize(v);
+            if (!n.isEmpty()) {
+                out.add(new String[]{n, v});
+            }
+        }
+        return out;
+    }
+
+    private static final Pattern P_LEVEL = Pattern.compile("(?i)L\\s*\\d");
+    private static final Pattern P_COUNT = Pattern.compile("(?i)x\\s*\\d");
+    private static final Pattern P_ITEM_LEVEL =
+            Pattern.compile("(?i)^L(\\d)[x×](\\d+)(.*)$");
+    private static final Pattern P_ITEM_COUNT =
+            Pattern.compile("(?i)^[x×](\\d+)(.*)$");
+
+    private PanelParser() {
+    }
+
+    /** 归一化：去空白、统一乘号/大小写、全角转半角。 */
+    static String normalize(String s) {
+        if (s == null) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (Character.isWhitespace(c) || c == '\u3000') {
+                continue;
+            }
+            if (c == '×' || c == 'Ｘ' || c == 'x' || c == 'X') {
+                sb.append('x');
+            } else if (c == '：') {
+                sb.append(':');
+            } else if (c >= '０' && c <= '９') {
+                sb.append((char) ('0' + (c - '０')));
+            } else if (c >= 'Ａ' && c <= 'Ｚ') {
+                sb.append(Character.toLowerCase((char) ('A' + (c - 'Ａ'))));
+            } else if (c >= 'ａ' && c <= 'ｚ') {
+                sb.append((char) ('a' + (c - 'ａ')));
+            } else {
+                sb.append(Character.toLowerCase(c));
+            }
+        }
+        return sb.toString();
+    }
+
+    /**
+     * 解析一段 OCR 文本（可以包含 [roi1]/[roi2]/[roi3] 分区标记）。
+     */
+    public static Result parse(String rawText) {
+        List<Item> items = new ArrayList<>();
+        String header = "";
+        PanelType type = PanelType.UNKNOWN;
+        if (rawText == null || rawText.trim().isEmpty()) {
+            return new Result(type, HackMode.UNKNOWN, header, items);
+        }
+
+        String[] rawLines = rawText.split("\\r?\\n");
+        Item pending = null;
+        for (String raw : rawLines) {
+            String line = raw.trim();
+            if (line.isEmpty()) {
+                continue;
+            }
+            // 分区标记行：[roi1] 标题
+            String body = line;
+            if (body.startsWith("[roi")) {
+                int sp = body.indexOf(']');
+                if (sp > 0) {
+                    body = body.substring(sp + 1).trim();
+                }
+                if (body.isEmpty()) {
+                    continue;
+                }
+            }
+
+            // 面板标题（第一个未被识别成物品的分区文本）
+            if (header.isEmpty() && type == PanelType.UNKNOWN && !hasItemPattern(body)) {
+                String h = classifyHeader(body);
+                if (h != null) {
+                    type = h.equals("BONUS") ? PanelType.BONUS
+                            : h.equals("BOUNTY") ? PanelType.BOUNTY : PanelType.BASE;
+                    header = body;
+                }
+            }
+
+            // 1) 图标噪声剥离
+            String work = stripIconNoise(body);
+
+            // 2) 结构化抽取
+            Matcher mLevel = P_ITEM_LEVEL.matcher(work);
+            Matcher mCount = P_ITEM_COUNT.matcher(work);
+            if (mLevel.matches()) {
+                pending = flush(items, pending);
+                pending = new Item(
+                        "L" + mLevel.group(1),
+                        "x" + mLevel.group(2),
+                        fillName(mLevel.group(3)), "", false);
+            } else if (mCount.matches()) {
+                pending = flush(items, pending);
+                pending = new Item(
+                        "",
+                        "x" + mCount.group(1),
+                        fillName(mCount.group(2)), "", false);
+            } else if (pending != null && pending.name.isEmpty() && work.length() >= 2) {
+                // 3) 行锚点合并：上一行缺名称，本行是纯文本
+                pending = new Item(pending.level, pending.count, fillName(work), "", false);
+            }
+        }
+        flush(items, pending);
+
+        // 4) 词表纠错
+        List<Item> fixed = new ArrayList<>(items.size());
+        for (Item it : items) {
+            if (it.name == null || it.name.length() < 2) {
+                continue;
+            }
+            String[] corrected = fixName(it.name);
+            fixed.add(new Item(it.level, it.count, corrected[0], it.name,
+                    Boolean.parseBoolean(corrected[1])));
+        }
+        return new Result(type, detectMode(rawText), header, fixed);
+    }
+
+    /**
+     * 判定现场 / 无人机：**无人机模式下，屏幕顶部左侧会出现一行无人机资源**
+     * （实测形如 {@code 17,549 XM} + {@code 6,457,711 / 7,000,000 AP}），现场 hack 帧没有这一行。
+     *
+     * <p>因此 OCR 需要在面板分区之外，额外把**顶部横条**也识别进来（作为最后一个 ROI），
+     * 这里用「同时出现 XM 数值与 AP 数值」作为判据。</p>
+     */
+    static HackMode detectMode(String rawText) {
+        // 判据来源：所有者描述的无人机控制界面——
+        //   底部左侧「召回」、右侧「倒计时/移动」、中间一个「✕」、最下面一行「遥控机画面」。
+        // 其中只有文字部分能靠 OCR 稳定拿到，所以匹配「召回」「遥控」两个关键词。
+        //
+        // ⚠️ 已知限制（2026-11-02 实测 20 帧）：
+        //   掉落面板出现的那些帧里**看不到**无人机控制条（底部与现场帧完全相同），
+        //   它只在**操控无人机的时候**显示。因此：
+        //   1) 单帧判定会漏 → 必须做**整段会话聚合**（任一会儿出现即判 drone）；
+        //   2) 该判据**尚未在真实无人机帧上验证过**（现有数据里没有含「召回/遥控机画面」的帧）。
+        //
+        // 早前「顶部 XM/AP 数值行」的假设已被证伪（现场帧同样有），不要再启用。
+        if (rawText == null) {
+            return HackMode.UNKNOWN;
+        }
+        if (rawText.contains("召回") || rawText.contains("遥控")) {
+            return HackMode.DRONE;
+        }
+        return HackMode.UNKNOWN;
+    }
+
+    private static Item flush(List<Item> out, Item pending) {
+        if (pending != null) {
+            out.add(pending);
+        }
+        return null;
+    }
+
+    /**
+     * 把一个名称挂到当前条目上。若条目已经处理完（pending 为空）就返回空串，
+     * 由调用方决定丢弃。这里只是把文本原样去掉分隔符返回。
+     */
+    private static String fillName(String s) {
+        if (s == null) {
+            return "";
+        }
+        return s.trim();
+    }
+
+    private static boolean hasItemPattern(String s) {
+        String w = s.replaceAll("\\s+", "");
+        return P_ITEM_LEVEL.matcher(w).matches() || P_ITEM_COUNT.matcher(w).matches();
+    }
+
+    /** 截掉第一个 L<数字>（或 x<数字>）之前的内容。 */
+    private static String stripIconNoise(String s) {
+        Matcher mL = P_LEVEL.matcher(s);
+        if (mL.find()) {
+            return s.substring(mL.start()).replaceAll("\\s+", "");
+        }
+        Matcher mC = P_COUNT.matcher(s);
+        if (mC.find()) {
+            return s.substring(mC.start()).replaceAll("\\s+", "");
+        }
+        return s.replaceAll("\\s+", "");
+    }
+
+    /** 判定标题类型；返回 "BONUS"/"BOUNTY"/"BASE"，不像标题则返回 null。 */
+    private static String classifyHeader(String header) {
+        String n = normalize(header);
+        if (n.isEmpty()) {
+            return null;
+        }
+        if (n.contains("奖励物品") || n.contains("获得物品") || n.contains("bonus")
+                || n.contains("gained")) {
+            return "BONUS";
+        }
+        if (n.contains("已申领") || n.contains("bountyclaimed") || n.contains("小目标")) {
+            return "BOUNTY";
+        }
+        // 顶部横条（无人机资源行）等 HUD 文本不能被当成门名
+        if (n.contains("xm") || n.contains("ap") || n.contains("ap")) {
+            if (n.matches(".*\\d.*")) {
+                return null;
+            }
+        }
+        // 纯数字/距离类文本（如「16.6公里」「11d 17h」「3F」）不是门名
+        if (n.matches(".*\\d.*(公里|km|m|h|min|秒).*")) {
+            return null;
+        }
+        if (header.matches("^[\\d\\s\\.:#,/-]+.*")) {
+            return null;
+        }
+        // 传送门名：至少 2 个字符且不含时间串
+        if (header.length() >= 2 && !header.matches(".*\\d{2}:\\d{2}.*")) {
+            return "BASE";
+        }
+        return null;
+    }
+
+    /** 词表就近匹配，返回 {纠正后名称, "true"/"false"}。 */
+    private static String[] fixName(String name) {
+        String n = normalize(name);
+        for (String[] pair : VOCAB_NORM) {
+            if (pair[0].equals(n)) {
+                return new String[]{pair[1], "false"};
+            }
+        }
+        // 名称被截断（实测 `L3x4 XMP` 应为 `XMP 能量炮`）→ 用「最短补全」还原：
+        // 找以当前名开头、且多出来的字符最少的词表项，且补全长度不超过 4 个字符。
+        String prefixBest = null;
+        int prefixExtra = Integer.MAX_VALUE;
+        for (String[] pair : VOCAB_NORM) {
+            if (pair[0].length() > n.length() && pair[0].startsWith(n)) {
+                int extra = pair[0].length() - n.length();
+                if (extra < prefixExtra) {
+                    prefixExtra = extra;
+                    prefixBest = pair[1];
+                }
+            }
+        }
+        if (prefixBest != null && prefixExtra <= 4) {
+            return new String[]{prefixBest, "true"};
+        }
+
+        String best = null;
+        int bestD = Integer.MAX_VALUE;
+        for (String[] pair : VOCAB_NORM) {
+            int d = levenshtein(n, pair[0]);
+            if (d < bestD) {
+                bestD = d;
+                best = pair[1];
+            }
+        }
+        int threshold = Math.max(1, n.length() / 4);
+        if (best != null && bestD <= threshold && bestD > 0) {
+            return new String[]{best, "true"};
+        }
+        return new String[]{name, "false"};
+    }
+
+    private static int levenshtein(String a, String b) {
+        int n = a.length();
+        int m = b.length();
+        if (n == 0) {
+            return m;
+        }
+        if (m == 0) {
+            return n;
+        }
+        int[] prev = new int[m + 1];
+        int[] cur = new int[m + 1];
+        for (int j = 0; j <= m; j++) {
+            prev[j] = j;
+        }
+        for (int i = 1; i <= n; i++) {
+            cur[0] = i;
+            for (int j = 1; j <= m; j++) {
+                int cost = a.charAt(i - 1) == b.charAt(j - 1) ? 0 : 1;
+                cur[j] = Math.min(Math.min(cur[j - 1] + 1, prev[j] + 1), prev[j - 1] + cost);
+            }
+            int[] tmp = prev;
+            prev = cur;
+            cur = tmp;
+        }
+        return prev[m];
+    }
+}

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">掉落统计</string>
+    <string name="capture_service_label">抓屏探针</string>
+    <string name="overlay_service_label">悬浮窗 HUD</string>
+    <string name="notif_channel_capture">抓屏探针</string>
+    <string name="notif_channel_overlay">悬浮窗</string>
+</resources>

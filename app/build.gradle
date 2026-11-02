@@ -1,0 +1,59 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'io.loottracker.ingress'
+    compileSdk 36
+
+    defaultConfig {
+        applicationId 'io.loottracker.ingress'
+        minSdk 31
+        targetSdk 36
+        versionCode 1
+        versionName '0.1.0-m0'
+        resConfigs 'zh', 'en'
+    }
+
+    buildTypes {
+        debug {
+            minifyEnabled false
+        }
+        release {
+            // M0 阶段：release 用 debug 签名，保证可直接 adb install 自测
+            signingConfig signingConfigs.debug
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    buildFeatures {
+        buildConfig false
+    }
+
+    lint {
+        abortOnError false
+    }
+}
+
+dependencies {
+    // ML Kit 端侧文字识别（中文模型同时支持拉丁字母）：离线、bundled、不依赖 GMS。
+    // 注意：会引入 androidx 依赖，故 gradle.properties 里 android.useAndroidX=true。
+    implementation 'com.google.mlkit:text-recognition-chinese:16.0.1'
+}
+
+// M0 探针 APK 输出到固定路径，方便脚本 adb install
+tasks.register('copyDebugApk', Copy) {
+    from layout.buildDirectory.file('outputs/apk/debug/app-debug.apk')
+    into rootProject.layout.projectDirectory.dir('dist')
+    rename { 'm0-probe-debug.apk' }
+}
+// assembleDebug 由 AGP 在配置阶段稍后创建，必须用 configureEach 延迟绑定
+tasks.matching { it.name == 'assembleDebug' }.configureEach {
+    finalizedBy 'copyDebugApk'
+}

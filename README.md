@@ -1,0 +1,86 @@
+# Ingress 掉落物资统计与画符辅助（Android）
+
+移植自 [Dynamic-Glyph](https://github.com/ChestnutLUO/Dynamic-Glyph)（iOS，Swift）的非官方工具：
+通过实时抓屏识别 hack 掉落的物资与结果，形成统计；同时保留画符识别与序列预测。
+
+## 当前状态
+
+- 阶段：**M0 可行性验证 —— 关键技术风险已全部排除，进入采样本阶段**
+- ✅ **真机实测通过（OnePlus PJE110 / Android 16）**：
+  - **Ingress 没有 `FLAG_SECURE`，MediaProjection 能拍到完整清晰的游戏画面**（最关键的未知数，答案是好的）
+  - 悬浮窗能盖在游戏上，未被 `HIDE_OVERLAY_WINDOWS` 屏蔽
+  - 整屏捕获 1264×2780，2 fps 稳定，CPU ≈18%，3 分钟内 thermal 0 / 31 °C
+- ✅ 已完成：CLI 工具链、探针 App 全链路、API 31 模拟器冒烟
+- ✅ 已接入：**ML Kit 端侧 OCR**（中文模型，离线）+ **面板分区 ROI** + **后处理解析器**（图标噪声剥离 / 行锚点合并 / 物品词表纠错）
+- ✅ 面板分类：BASE（原始掉落）/ BONUS（画符奖励）/ BOUNTY（小目标）；**hack 失败识别**（能量塔过热等）
+- ✅ 换机适配：`scripts/autocalibrate-roi.ps1` 扫带自校准，无需人工重标
+- ✅ **M0 已完成，可推进 M1**
+- 📊 留出样本（6 面板 / 20 件）：物品名 **100%**、数量 **100%**、等级 **100%**、精确率 **100%**
+- 🕒 三项延后（所有者决定，不阻塞）：30–50 面板标注集、连续 10 次 hack 关联、无人机 hack 分类
+- 👉 **M1 开工必读：[docs/M1-交接文档.md](docs/M1-交接文档.md)**（自足文档：结论、资产、踩坑、范围建议）
+- 辅助：[docs/M0-收尾与差距清单.md](docs/M0-收尾与差距清单.md) · [docs/m0-验证报告.md](docs/m0-验证报告.md)
+- 基线：minSdk 31（Android 12），target 36；**真机测试用 Android 16**（无 12 设备，12 为代码级兼容）
+- 范围：全部功能（物资识别 + 结果 + 指令 + 画符 + 统计 + 导出 + 小组件）
+- 输入：实时抓屏（MediaProjection），截图导入作为辅助
+- 语言：简体中文 + 英文
+- 许可：**PolyForm Noncommercial 1.0.0**（沿用原项目），自签名 APK 侧载
+
+详细结论见 [docs/m0-验证报告.md](docs/m0-验证报告.md)。
+
+## 快速开始
+
+工具链不在 PATH 里，用绝对路径（`scripts/m0.ps1` 里已封好）。
+
+> ⚠️ 本机默认 PowerShell 执行策略禁止直接跑 `.ps1`，所以命令要带 `-ExecutionPolicy Bypass`。
+> 脚本文件是 **UTF-8 with BOM**（否则 Windows PowerShell 5.1 会把中文读成乱码并解析失败）。
+
+```powershell
+$env:JAVA_HOME    = 'C:\SoftData\toolchains\jdk-17.0.2'
+$env:ANDROID_HOME = 'C:\SoftData\toolchains\android-sdk'
+
+# 一键：环境自检 / 构建 / 安装 / 启动 / 拉证据
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\m0.ps1 check
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\m0.ps1 build    # → dist\m0-probe-debug.apk
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\m0.ps1 install  # 需先接上手机
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\m0.ps1 launch
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\m0.ps1 collect  # → captures\m0\
+```
+
+没有设备也能验证「能不能编译」：`build` 不依赖真机。
+
+## 目录结构
+
+```
+app/                     Android 应用模块（M0 探针；M1 起承载业务）
+scripts/m0.ps1           工具链自检 / 构建 / 装机 / 取证据 一键脚本
+docs/                    方案、决策、适配策略、M0 报告
+_ref/Dynamic-Glyph/      只读参考仓库（不随项目分发，已 gitignore）
+captures/                采集数据（截图/帧；不入库，合规要求）
+```
+
+## 关键约束（先读）
+
+1. **许可**：本项目**沿用**原项目的 PolyForm Noncommercial 1.0.0——代码与文档禁止商用，名称/图标不授权；必须换名换图标，并附 `Required Notice`。要 MIT/GPL 只能独立实现（已决定不做）。
+2. **游戏 ToS**：Niantic 将非官方软件列为作弊，封号风险由使用者承担；本项目与 Niantic 无关。
+3. **题库**：画符识别依赖的第三方题库无分发许可，只能由用户导入。
+4. **不打包**：游戏截图、第三方题库、原始录制不进入仓库（`captures/`、`_ref/` 已 gitignore）。
+
+## 文档
+
+| 文档 | 内容 |
+|---|---|
+| [docs/m0-验证报告.md](docs/m0-验证报告.md) | **M0 实测结果**：环境、构建、API 31 冒烟证据、未完成项、待修真缺陷 |
+| [docs/可行性评估与移植方案.md](docs/可行性评估与移植方案.md) | 主报告：功能盘点、可移植性、平台对照、风险、路线、里程碑 |
+| [docs/android12-功能对照与限制.md](docs/android12-功能对照与限制.md) | **Android 12 能做什么/不能做什么**、替代方案、权限、工程坑 |
+| [docs/系统版本适配策略.md](docs/系统版本适配策略.md) | 12–17 自动适配：能力矩阵、策略模式、降级表、测试矩阵 |
+| [docs/决策记录.md](docs/决策记录.md) | ADR + 待定项（含 M0 新增的包名/工具链决策） |
+| [docs/交接包.md](docs/交接包.md) | 换工作区/换会话的接手说明 |
+| [docs/research/code-assets.md](docs/research/code-assets.md) | 代码资产、数据模型、统计口径、Swift→Kotlin 映射、工作量 |
+| [docs/research/android-platform.md](docs/research/android-platform.md) | 抓屏/悬浮窗/ML Kit/Play 政策调研 |
+
+## 下一步
+
+1. 接上 Android 16 真机，跑 `scripts/m0.ps1 check → build → install → launch → collect`，确认 **Ingress 是否 `FLAG_SECURE` 黑屏**、悬浮窗能否盖在游戏上且不挡触摸、连续抓屏的功耗/发热曲线。
+2. 用探针「连拍 10 帧」采 30–50 张标注截图（简中 + 英文，portal + bonus 面板），标注清单提交成 CSV，原始图不入库。
+3. 在探针里加 OCR 调试入口，跑 ML Kit 中英模型，出「物品名/数量/等级」准确率基线。
+4. 把 HUD 空间上避开游戏交互区（Android 12+ 的触摸遮挡会让 overlay 区域内的触摸不透传，见 M0 报告 §5.5）；把模拟器冒烟固化成回归命令。

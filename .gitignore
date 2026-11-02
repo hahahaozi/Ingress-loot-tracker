@@ -1,0 +1,24 @@
+# 构建产物
+build/
+app/build/
+.gradle/
+dist/
+*.apk
+*.aab
+*.ap_
+*.dex
+local.properties
+
+# IDE
+.idea/
+*.iml
+.DS_Store
+
+# 采集数据 / 截图 / 录制：不进仓库（合规要求）
+captures/
+probe-data/
+*.png
+!app/src/main/res/**/*.png
+
+# 参考工程（只读，绝不提交）
+_ref/
