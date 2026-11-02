@@ -29,6 +29,12 @@
             </intent-filter>
         </activity>
 
+        <!-- M1 记录与统计界面：记录列表 + 长按标记无人机 + 统计视图 -->
+        <activity
+            android:name=".LootActivity"
+            android:exported="false"
+            android:label="@string/app_name" />
+
         <!-- 抓屏前台服务：MediaProjection + ImageReader，统计帧率/黑帧/功耗样本 -->
         <service
             android:name=".CaptureService"

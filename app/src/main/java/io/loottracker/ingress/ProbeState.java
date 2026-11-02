@@ -103,6 +103,12 @@ public final class ProbeState {
     public volatile String lastSavedPngPath;
     /** 最近写出的报告绝对路径。 */
     public volatile String lastReportPath;
+    /**
+     * 最近一次 hack 的掉落摘要（HUD 显示用，见 ADR-017）。
+     *
+     * <p>只有「本次掉落明细」，不含历史与累计——累计归统计页，不占 HUD。</p>
+     */
+    public volatile String lastLootSummary = "";
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final Object listenerLock = new Object();

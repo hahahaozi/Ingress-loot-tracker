@@ -6,6 +6,8 @@ import android.app.ActivityManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.media.projection.MediaProjectionConfig;
@@ -249,6 +251,12 @@ public class ProbeActivity extends Activity {
                 requestNotificationPermission();
             }
         });
+        addButton(root, "记录与统计 / Records & stats", new View.OnClickListener() {
+            @Override
+            public void onClick(View view) {
+                openLootActivity();
+            }
+        });
         addButton(root, "悬浮窗权限设置 / Overlay settings", new View.OnClickListener() {
             @Override
             public void onClick(View view) {
@@ -380,7 +388,8 @@ public class ProbeActivity extends Activity {
             return;
         }
         boolean panel = "panel".equalsIgnoreCase(intent.getStringExtra(EXTRA_AUTO_ROI));
-        String roi = panel ? CaptureService.PANEL_ROI_REGIONS : null;
+        // 用持久化的 ROI：换机型跑过 calibrate_roi 之后，这里自动取校准值（M1-6）
+        String roi = panel ? RoiPrefs.get(this) : null;
         // -e roiSpec "l,t,r,b;..." 可直接指定任意 ROI（裁切图/其他机型用）
         String custom = intent.getStringExtra(EXTRA_AUTO_ROI_SPEC);
         if (custom != null && !custom.trim().isEmpty()) {
@@ -412,6 +421,19 @@ public class ProbeActivity extends Activity {
             runDbSelfTest();
         } else if ("ingest".equals(auto)) {
             runIngest();
+        } else if ("db_dump".equals(auto)) {
+            runDbDump();
+        } else if ("loot_ui".equals(auto)) {
+            // 界面不是 exported，外部 am start 进不来；用这条在应用内部打开，便于截图验证
+            openLootActivity();
+        } else if ("hud_on".equals(auto)) {
+            startOverlay();
+        } else if ("hud_off".equals(auto)) {
+            stopOverlay();
+        } else if ("db_delete".equals(auto)) {
+            runDbDelete(intent.getStringExtra("id"));
+        } else if ("calibrate_roi".equals(auto)) {
+            runCalibrateRoi(intent);
         } else {
             Log.w(TAG, "未知的 auto 动作: " + auto);
         }
@@ -471,8 +493,157 @@ public class ProbeActivity extends Activity {
         }, "loot-ingest").start();
     }
 
-    /** 把文本写到 {@code probe/} 目录，供 adb pull。 */
-    private void writeProbeFile(String name, String content) {
+    /** 自动动作 {@code db_delete}：按 record_id 删除一条记录（误录清理 / 测试用）。 */
+    private void runDbDelete(String id) {
+        if (id == null || id.trim().isEmpty()) {
+            Toast.makeText(this, "缺少 -e id <record_id>", Toast.LENGTH_LONG).show();
+            return;
+        }
+        boolean ok = LootDb.get(this).deleteRecord(id.trim());
+        Log.i(TAG, "db_delete " + id + " -> " + ok);
+        Toast.makeText(this, ok ? "已删除 " + id.trim() : "删除失败（记录不存在？）",
+                Toast.LENGTH_LONG).show();
+    }
+
+    /**
+     * 自动动作 {@code calibrate_roi}：用 frames 里的一张整屏图自校准面板 ROI（M1-6）。
+     *
+     * <p>可不带参数（用最新的 PNG），也可 {@code -e frame frame_...png} 指定。
+     * 校准成功会写进 {@link RoiPrefs}，之后 {@code -e roi panel} 自动用校准值。</p>
+     */
+    private void runCalibrateRoi(Intent intent) {
+        File dir = CaptureService.framesDir(this);
+        if (dir == null || !dir.isDirectory()) {
+            Toast.makeText(this, "没有帧目录（先采集）", Toast.LENGTH_LONG).show();
+            return;
+        }
+        String want = intent.getStringExtra("frame");
+        File target = null;
+        if (want != null && !want.trim().isEmpty()) {
+            File f = new File(dir, want.trim());
+            if (f.isFile()) {
+                target = f;
+            }
+        }
+        if (target == null) {
+            File[] pngs = dir.listFiles((d, n) -> n.endsWith(".png"));
+            if (pngs == null || pngs.length == 0) {
+                Toast.makeText(this, "没有 PNG 可用于校准", Toast.LENGTH_LONG).show();
+                return;
+            }
+            java.util.Arrays.sort(pngs, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
+            target = pngs[0];
+        }
+        final File file = target;
+        Log.i(TAG, "auto: calibrate_roi " + file.getName());
+        Bitmap bmp;
+        try {
+            bmp = BitmapFactory.decodeFile(file.getAbsolutePath());
+        } catch (Throwable t) {
+            fail("解码校准图失败", t);
+            return;
+        }
+        if (bmp == null) {
+            Toast.makeText(this, "解码失败：" + file.getName(), Toast.LENGTH_LONG).show();
+            return;
+        }
+        RoiCalibrator.calibrate(bmp, new RoiCalibrator.Callback() {
+            @Override
+            public void onDone(RoiCalibrator.Result r) {
+                bmp.recycle();
+                StringBuilder sb = new StringBuilder(1024);
+                sb.append("{\n  \"frame\": ").append(q(file.getName()))
+                        .append(",\n  \"ok\": ").append(r.ok)
+                        .append(",\n  \"roiSpec\": ").append(q(r.roiSpec))
+                        .append(",\n  \"error\": ").append(q(r.error))
+                        .append(",\n  \"warning\": ").append(q(r.warning))
+                        .append(",\n  \"itemLines\": ").append(r.itemLines)
+                        .append(",\n  \"itemTop\": ").append(fmt4(r.itemTop))
+                        .append(",\n  \"itemBottom\": ").append(fmt4(r.itemBottom))
+                        .append(",\n  \"titleTop\": ").append(fmt4(r.titleTop))
+                        .append(",\n  \"titleBottom\": ").append(fmt4(r.titleBottom))
+                        .append(",\n  \"titleDetected\": ").append(r.titleDetected)
+                        .append(",\n  \"titleText\": ").append(q(r.titleText))
+                        .append(",\n  \"validated\": ").append(r.validated)
+                        .append("\n}\n");
+                if (r.ok) {
+                    RoiPrefs.set(ProbeActivity.this, r.roiSpec);
+                }
+                writeProbeFile("roi-calibration.json", sb.toString());
+                Log.i(TAG, "calibrate_roi done: " + r.summary());
+                Toast.makeText(ProbeActivity.this,
+                        r.ok ? "自校准完成（校验" + (r.validated ? "通过" : "未通过") + "），已保存 ROI"
+                                : "自校准失败：" + r.error,
+                        Toast.LENGTH_LONG).show();
+            }
+
+            @Override
+            public void onError(Throwable t) {
+                bmp.recycle();
+                fail("自校准失败", t);
+            }
+        });
+    }
+
+    private static String fmt4(double v) {
+        return String.format(java.util.Locale.US, "%.4f", v);
+    }
+
+    private static String q(String s) {
+        if (s == null) {
+            return "\"\"";
+        }
+        return "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n") + "\"";
+    }
+
+    /** 打开记录与统计界面（M1-3 / M1-5）。 */    private void openLootActivity() {
+        try {
+            startActivity(new Intent(this, LootActivity.class));
+        } catch (Throwable t) {
+            fail("打开记录页失败", t);
+        }
+    }
+
+    /**
+     * 自动动作 {@code db_dump}：把库里的记录导出成 JSON，方便 {@code adb pull} 回来对账。
+     *
+     * <p>为什么不直接 {@code adb} 读数据库：{@code /data/data/<pkg>/databases} 没有 root 读不到，
+     * 而这条路径能顺便验证「界面读到的数据」与「库里真实内容」一致。</p>
+     */
+    private void runDbDump() {
+        Log.i(TAG, "auto: db_dump");
+        new Thread(() -> {
+            String json;
+            try {
+                LootDb db = LootDb.get(getApplicationContext());
+                LootDb.Stats st = db.stats();
+                java.util.List<HackRecord> list = db.queryRecent(200);
+                StringBuilder sb = new StringBuilder(4096);
+                sb.append("{\n  \"stats\": {\"records\": ").append(st.records)
+                        .append(", \"hacks\": ").append(st.hacks())
+                        .append(", \"failed\": ").append(st.failed)
+                        .append(", \"drops\": ").append(st.drops)
+                        .append(", \"drones\": ").append(st.drones)
+                        .append(", \"baseQty\": ").append(st.baseQty)
+                        .append(", \"bonusQty\": ").append(st.bonusQty)
+                        .append("},\n  \"records\": [\n");
+                for (int i = 0; i < list.size(); i++) {
+                    sb.append("    ").append(list.get(i).toJson())
+                            .append(i == list.size() - 1 ? "\n" : ",\n");
+                }
+                sb.append("  ]\n}\n");
+                json = sb.toString();
+            } catch (Throwable t) {
+                Log.e(TAG, "db dump failed", t);
+                json = "{\"error\": \"" + t.getClass().getSimpleName() + "\"}";
+            }
+            writeProbeFile("records.json", json);
+            runOnUiThread(() -> Toast.makeText(this, "记录已导出 records.json",
+                    Toast.LENGTH_SHORT).show());
+        }, "db-dump").start();
+    }
+
+    /** 把文本写到 {@code probe/} 目录，供 adb pull。 */    private void writeProbeFile(String name, String content) {
         try {
             File dir = ProbeReport.probeDir(this);
             if (dir == null) {
@@ -541,24 +712,34 @@ public class ProbeActivity extends Activity {
         try {
             ProbeState.Snapshot snapshot = ProbeState.get().snapshot();
             if (snapshot.overlayRunning) {
-                Intent intent = new Intent(this, OverlayHudService.class);
-                intent.setAction(OverlayHudService.ACTION_STOP);
-                startService(intent);
-                toast("正在停止悬浮窗 / Stopping overlay");
+                stopOverlay();
                 return;
             }
-            if (!Settings.canDrawOverlays(this)) {
-                toast("需要悬浮窗权限，先授权 / Overlay permission required");
-                openOverlaySettings();
-                return;
-            }
-            Intent intent = new Intent(this, OverlayHudService.class);
-            intent.setAction(OverlayHudService.ACTION_START);
-            startForegroundService(intent);
-            toast("正在启动悬浮窗 / Starting overlay");
+            startOverlay();
         } catch (Throwable t) {
             fail("切换悬浮窗失败", t);
         }
+    }
+
+    /** 确定性启动悬浮窗（测试/自动化用，不做开关判断）。 */
+    private void startOverlay() {
+        if (!Settings.canDrawOverlays(this)) {
+            toast("需要悬浮窗权限，先授权 / Overlay permission required");
+            openOverlaySettings();
+            return;
+        }
+        Intent intent = new Intent(this, OverlayHudService.class);
+        intent.setAction(OverlayHudService.ACTION_START);
+        startForegroundService(intent);
+        toast("正在启动悬浮窗 / Starting overlay");
+    }
+
+    /** 确定性停止悬浮窗。 */
+    private void stopOverlay() {
+        Intent intent = new Intent(this, OverlayHudService.class);
+        intent.setAction(OverlayHudService.ACTION_STOP);
+        startService(intent);
+        toast("正在停止悬浮窗 / Stopping overlay");
     }
 
     private void writeReport() {

@@ -73,9 +73,144 @@ public final class HackRecord {
         return commandModeOverride == null || commandModeOverride.isEmpty()
                 ? mode.name() : commandModeOverride;
     }
+
+    /** 是否被手工标记过（ADR-018）。 */
+    public boolean isManuallyTagged() {
+        return commandModeOverride != null
+                && (commandModeOverride.endsWith("_MANUAL"));
+    }
+
+    /**
+     * HUD 显示文本：**只显示本次掉落明细**（ADR-017）。
+     *
+     * @param maxItems 每桶最多列出几件，避免 HUD 长到挡住操作区
+     */
+    public String hudText(int maxItems) {
+        StringBuilder sb = new StringBuilder(192);
+        sb.append(timeHm()).append(' ');
+        if (failed) {
+            sb.append("hack 失败");
+        } else {
+            sb.append(portalName);
+            if (mode == PanelParser.HackMode.DRONE) {
+                sb.append(" · 无人机");
+            }
+        }
+        sb.append('\n');
+        if (!baseItems.isEmpty()) {
+            sb.append("原始 ").append(brief(baseItems, maxItems)).append('\n');
+        }
+        if (!bonusItems.isEmpty()) {
+            sb.append("奖励 ").append(brief(bonusItems, maxItems)).append('\n');
+        }
+        if (baseItems.isEmpty() && bonusItems.isEmpty()) {
+            sb.append(failed ? "" : "（无掉落）\n");
+        }
+        return sb.toString();
+    }
+
+    /** 转 JSON（adb 对账/调试用，字段名对齐 iOS 规范）。 */
+    public String toJson() {
+        return "{\"record_id\": " + q(recordId())
+                + ", \"kind\": " + q(kind == Kind.DROP ? "drop" : "hack")
+                + ", \"command_mode\": " + q(sqlCommandMode())
+                + ", \"portal_name\": " + q(portalName)
+                + ", \"started_at_utc\": " + startedAtMs
+                + ", \"session\": " + sessionIndex
+                + ", \"order\": " + orderInSession
+                + ", \"failed\": " + failed
+                + ", \"fail_reason\": " + q(failReason)
+                + ", \"association\": " + q(association)
+                + ", \"base_count\": " + baseCount()
+                + ", \"bonus_count\": " + bonusCount()
+                + ", \"base\": " + itemsJson(baseItems)
+                + ", \"bonus\": " + itemsJson(bonusItems)
+                + '}';
+    }
+
+    private static String itemsJson(List<PanelParser.Item> items) {
+        StringBuilder sb = new StringBuilder(128);
+        sb.append('[');
+        for (int i = 0; i < items.size(); i++) {
+            PanelParser.Item it = items.get(i);
+            if (i > 0) {
+                sb.append(", ");
+            }
+            sb.append("{\"level\": ").append(q(it.level))
+                    .append(", \"count\": ").append(q(it.count))
+                    .append(", \"name\": ").append(q(it.name))
+                    .append(", \"item\": ").append(q(ItemCatalog.canonical(it.name)))
+                    .append('}');
+        }
+        sb.append(']');
+        return sb.toString();
+    }
+
+    private static String q(String s) {
+        if (s == null) {
+            return "\"\"";
+        }
+        return "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
+    }
+
+    /** 本地时间 HH:mm。 */
+    public String timeHm() {        return java.time.LocalDateTime
+                .ofInstant(java.time.Instant.ofEpochMilli(startedAtMs), java.time.ZoneId.systemDefault())
+                .format(java.time.format.DateTimeFormatter.ofPattern("HH:mm"));
+    }
+
+    private static String brief(List<PanelParser.Item> items, int maxItems) {
+        StringBuilder sb = new StringBuilder(96);
+        int n = Math.min(maxItems, items.size());
+        for (int i = 0; i < n; i++) {
+            if (i > 0) {
+                sb.append(" · ");
+            }
+            PanelParser.Item it = items.get(i);
+            if (!it.level.isEmpty()) {
+                sb.append(it.level).append(it.count).append(' ');
+            } else {
+                sb.append(it.count).append(' ');
+            }
+            sb.append(it.name);
+        }
+        if (items.size() > n) {
+            sb.append(" …+").append(items.size() - n);
+        }
+        return sb.toString();
+    }
     /** 画符奖励件数。 */
     public int bonusCount() {
         return bonusItems.size();
+    }
+
+    /**
+     * 原始掉落的**物品总数量**（{@code L6x3} 记 3）。
+     *
+     * <p>注意与 {@link #baseCount()} 的区别：那是「几行/几种」，这是「几个」。
+     * 界面必须把两者说清楚，否则会出现「记录行说 1 件、统计说 3 件」的自相矛盾。</p>
+     */
+    public int baseQuantity() {
+        return quantity(baseItems);
+    }
+
+    /** 画符奖励的物品总数量。 */
+    public int bonusQuantity() {
+        return quantity(bonusItems);
+    }
+
+    private static int quantity(List<PanelParser.Item> items) {
+        int n = 0;
+        for (PanelParser.Item it : items) {
+            if (it.count != null && it.count.length() > 1) {
+                try {
+                    n += Integer.parseInt(it.count.substring(1));
+                } catch (NumberFormatException ignored) {
+                    // 数量读成非数字时不计入，不影响其它条目
+                }
+            }
+        }
+        return n;
     }
 
     /**

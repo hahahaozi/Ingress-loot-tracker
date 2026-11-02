@@ -129,37 +129,82 @@ public final class LootDb extends SQLiteOpenHelper {
     /**
      * 在一个事务里保存一次采集会话的归组结果。
      *
-     * @return 实际新增的记录条数（已存在的 {@code record_id} 会被跳过，便于重复归组时幂等）
+     * <p><b>幂等与更新的边界</b>：{@code record_id} 由「会话 / 序号 / 起始时刻 / 门名」决定，
+     * 所以规则变化后同一 id 可能对应**不同内容**。这里按内容比较：</p>
+     * <ul>
+     *   <li>内容完全相同 → 跳过（重复归组不会写库，也不产生脏数据）；</li>
+     *   <li>内容变了 → 先删后插（替换，不是静默丢弃）；</li>
+     *   <li>用户手工标记过（{@code *_MANUAL}）→ **保留标记**，不被归组结果覆盖（ADR-018）。</li>
+     * </ul>
      */
-    public int saveSession(List<HackRecord> records) {
+    public SaveResult saveSession(List<HackRecord> records) {
+        SaveResult result = new SaveResult();
         if (records == null || records.isEmpty()) {
-            return 0;
+            return result;
         }
         SQLiteDatabase db = getWritableDatabase();
         db.beginTransaction();
-        int inserted = 0;
         try {
             for (HackRecord r : records) {
-                if (insertRecord(db, r)) {
-                    inserted++;
+                int code = upsert(db, r);
+                if (code == CODE_INSERTED) {
+                    result.inserted++;
+                } else if (code == CODE_UPDATED) {
+                    result.updated++;
                 }
             }
             db.setTransactionSuccessful();
         } finally {
             db.endTransaction();
         }
-        return inserted;
+        return result;
     }
 
-    private boolean insertRecord(SQLiteDatabase db, HackRecord r) {
-        String id = r.recordId();
-        if (exists(db, id)) {
-            return false;
+    /** 写入结果。 */
+    public static final class SaveResult {
+        public int inserted;
+        public int updated;
+
+        public boolean changed() {
+            return inserted + updated > 0;
         }
+
+        @Override
+        public String toString() {
+            return "新增 " + inserted + " 条、更新 " + updated + " 条";
+        }
+    }
+
+    private static final int CODE_SKIPPED = 0;
+    private static final int CODE_INSERTED = 1;
+    private static final int CODE_UPDATED = 2;
+
+    private int upsert(SQLiteDatabase db, HackRecord r) {
+        String id = r.recordId();
+        String prevMode = existingCommandMode(db, id);
+        int code = CODE_INSERTED;
+        String mode = r.sqlCommandMode();
+        if (prevMode != null) {
+            if (dbSignatureEquals(db, id, r)) {
+                return CODE_SKIPPED;
+            }
+            db.delete(TABLE_RECORD, "record_id = ?", new String[]{id});
+            code = CODE_UPDATED;
+            // 手工标记属于用户数据，替换内容时保留
+            if (prevMode.endsWith("_MANUAL")) {
+                mode = prevMode;
+            }
+        }
+        insertRecord(db, r, mode);
+        return code;
+    }
+
+    private void insertRecord(SQLiteDatabase db, HackRecord r, String commandMode) {
+        String id = r.recordId();
         ContentValues cv = new ContentValues();
         cv.put("record_id", id);
         cv.put("kind", r.kind == HackRecord.Kind.DROP ? "drop" : "hack");
-        cv.put("command_mode", r.sqlCommandMode());
+        cv.put("command_mode", commandMode);
         cv.put("time_basis", r.kind == HackRecord.Kind.DROP ? "drop_closed" : "hack_first_seen");
         cv.put("started_at_utc", r.startedAtMs);
         cv.put("closed_at_utc", r.closedAtMs > 0 ? r.closedAtMs : null);
@@ -180,7 +225,41 @@ public final class LootDb extends SQLiteOpenHelper {
         int seq = 0;
         seq = insertItems(db, id, PANEL_PORTAL, r.baseItems, seq);
         insertItems(db, id, PANEL_BONUS, r.bonusItems, seq);
-        return true;
+    }
+
+    /** 记录内容签名（不含手工标记，只比货物）。 */
+    private static String recordSignature(HackRecord r) {
+        StringBuilder sb = new StringBuilder(128);
+        appendSignature(sb, PANEL_PORTAL, r.baseItems);
+        appendSignature(sb, PANEL_BONUS, r.bonusItems);
+        return sb.toString();
+    }
+
+    private static void appendSignature(StringBuilder sb, String panel, List<PanelParser.Item> items) {
+        if (items == null) {
+            return;
+        }
+        for (PanelParser.Item it : items) {
+            sb.append(panel).append('|').append(levelToInt(it.level)).append('|')
+                    .append(countToInt(it.count)).append('|').append(it.name).append('\n');
+        }
+    }
+
+    /** 库里已存的内容签名。 */
+    private static String signatureOf(SQLiteDatabase db, String id) {
+        StringBuilder sb = new StringBuilder(128);
+        try (Cursor c = db.query(TABLE_ITEM, new String[]{"panel", "level", "quantity", "item_raw"},
+                "record_id = ?", new String[]{id}, null, null, "panel DESC, seq ASC")) {
+            while (c.moveToNext()) {
+                sb.append(c.getString(0)).append('|').append(c.getInt(1)).append('|')
+                        .append(c.getInt(2)).append('|').append(c.getString(3)).append('\n');
+            }
+        }
+        return sb.toString();
+    }
+
+    private static boolean dbSignatureEquals(SQLiteDatabase db, String id, HackRecord r) {
+        return signatureOf(db, id).equals(recordSignature(r));
     }
 
     private int insertItems(SQLiteDatabase db, String recordId, String panel,
@@ -305,6 +384,138 @@ public final class LootDb extends SQLiteOpenHelper {
     }
 
     // ------------------------------------------------------------------
+    // 统计（M1-5）
+    // ------------------------------------------------------------------
+
+    /** 总体统计。 */
+    public static final class Stats {
+        public int records;
+        public int failed;
+        public int drops;
+        public int drones;
+        public int baseQty;
+        public int bonusQty;
+
+        /** 成功 hack 次数 = 总记录 − 无归属掉落 − 失败。 */
+        public int hacks() {
+            return records - drops - failed;
+        }
+
+        public String summary() {
+            return "记录 " + records + " 条（成功 " + hacks() + "、失败 " + failed
+                    + "、无归属 " + drops + "、无人机 " + drones + "）\n"
+                    + "原始掉落 " + baseQty + " 个 / 画符奖励 " + bonusQty + " 个";
+        }
+    }
+
+    /** 一条按传送门的统计。 */
+    public static final class PortalTotal {
+        public final String portal;
+        public int hacks;
+        public int baseQty;
+        public int bonusQty;
+
+        PortalTotal(String portal) {
+            this.portal = portal;
+        }
+
+        @Override
+        public String toString() {
+            return portal + "：hack " + hacks + " 次，原始 " + baseQty + " 个，奖励 " + bonusQty + " 个";
+        }
+    }
+
+    /** 一天的统计。 */
+    public static final class DayTotal {
+        public final String day;
+        public final int hacks;
+        public final int failed;
+
+        DayTotal(String day, int hacks, int failed) {
+            this.day = day;
+            this.hacks = hacks;
+            this.failed = failed;
+        }
+
+        @Override
+        public String toString() {
+            return day + "：hack " + hacks + " 次" + (failed > 0 ? "（失败 " + failed + "）" : "");
+        }
+    }
+
+    /** 总体统计。 */
+    public Stats stats() {
+        SQLiteDatabase db = getReadableDatabase();
+        Stats s = new Stats();
+        s.records = scalarInt(db, "SELECT COUNT(*) FROM " + TABLE_RECORD, null);
+        s.failed = scalarInt(db, "SELECT COUNT(*) FROM " + TABLE_RECORD + " WHERE failed = 1", null);
+        s.drops = scalarInt(db, "SELECT COUNT(*) FROM " + TABLE_RECORD + " WHERE kind = 'drop'", null);
+        s.drones = scalarInt(db, "SELECT COUNT(*) FROM " + TABLE_RECORD
+                + " WHERE command_mode LIKE 'DRONE%'", null);
+        s.baseQty = scalarInt(db, "SELECT COALESCE(SUM(quantity), 0) FROM " + TABLE_ITEM
+                + " WHERE panel = ?", new String[]{PANEL_PORTAL});
+        s.bonusQty = scalarInt(db, "SELECT COALESCE(SUM(quantity), 0) FROM " + TABLE_ITEM
+                + " WHERE panel = ?", new String[]{PANEL_BONUS});
+        return s;
+    }
+
+    /** 按传送门聚合（次数多的在前）。 */
+    public List<PortalTotal> portalTotals() {
+        SQLiteDatabase db = getReadableDatabase();
+        java.util.LinkedHashMap<String, PortalTotal> map = new java.util.LinkedHashMap<>();
+
+        try (Cursor c = db.rawQuery("SELECT COALESCE(portal_name, ''), COUNT(*) FROM "
+                + TABLE_RECORD + " GROUP BY COALESCE(portal_name, '')", null)) {
+            while (c.moveToNext()) {
+                PortalTotal t = new PortalTotal(c.getString(0));
+                t.hacks = c.getInt(1);
+                map.put(c.getString(0), t);
+            }
+        }
+        String sql = "SELECT COALESCE(r.portal_name, ''), i.panel, COALESCE(SUM(i.quantity), 0) "
+                + "FROM " + TABLE_ITEM + " i JOIN " + TABLE_RECORD + " r ON r.record_id = i.record_id "
+                + "GROUP BY COALESCE(r.portal_name, ''), i.panel";
+        try (Cursor c = db.rawQuery(sql, null)) {
+            while (c.moveToNext()) {
+                PortalTotal t = map.get(c.getString(0));
+                if (t == null) {
+                    t = new PortalTotal(c.getString(0));
+                    map.put(c.getString(0), t);
+                }
+                if (PANEL_BONUS.equals(c.getString(1))) {
+                    t.bonusQty += c.getInt(2);
+                } else {
+                    t.baseQty += c.getInt(2);
+                }
+            }
+        }
+        List<PortalTotal> out = new ArrayList<>(map.values());
+        out.sort((a, b) -> Integer.compare(b.hacks, a.hacks));
+        return out;
+    }
+
+    /** 按天聚合（最近的在前，最多 30 天）。 */
+    public List<DayTotal> dailyTotals() {
+        SQLiteDatabase db = getReadableDatabase();
+        List<DayTotal> out = new ArrayList<>();
+        String sql = "SELECT strftime('%Y-%m-%d', started_at_utc / 1000, 'unixepoch', 'localtime') AS day, "
+                + "COUNT(*), SUM(failed) FROM " + TABLE_RECORD
+                + " GROUP BY day ORDER BY day DESC LIMIT 30";
+        try (Cursor c = db.rawQuery(sql, null)) {
+            while (c.moveToNext()) {
+                out.add(new DayTotal(c.getString(0), c.getInt(1), c.getInt(2)));
+            }
+        }
+        return out;
+    }
+
+    private static int scalarInt(SQLiteDatabase db, String sql, String[] args) {
+        try (Cursor c = db.rawQuery(sql, args)) {
+            return c.moveToFirst() ? c.getInt(0) : 0;
+        }
+    }
+
+    // ------------------------------------------------------------------
     // 小工具
     // ------------------------------------------------------------------
 
@@ -332,6 +543,14 @@ public final class LootDb extends SQLiteOpenHelper {
         try (Cursor c = db.rawQuery("SELECT 1 FROM " + TABLE_RECORD + " WHERE record_id = ? LIMIT 1",
                 new String[]{recordId})) {
             return c.moveToFirst();
+        }
+    }
+
+    /** 已存在记录的 {@code command_mode}；不存在返回 null。 */
+    private static String existingCommandMode(SQLiteDatabase db, String recordId) {
+        try (Cursor c = db.rawQuery("SELECT command_mode FROM " + TABLE_RECORD
+                + " WHERE record_id = ? LIMIT 1", new String[]{recordId})) {
+            return c.moveToFirst() ? c.getString(0) : null;
         }
     }
 

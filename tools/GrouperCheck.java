@@ -95,7 +95,8 @@ public final class GrouperCheck {
             bonusSum += h.bonusCount();
 
             System.out.println("  会话" + h.sessionIndex + " #" + h.orderInSession
-                    + "  [" + time + "]  " + h.recordId().substring(0, 9) + "…  " + h);
+                    + "  [" + time + "]  " + h.recordId().substring(0, 9) + "…  mode=" + h.mode
+                    + "  " + h);
             if (!h.baseItems.isEmpty()) {
                 System.out.println("      原始掉落 " + h.baseCount() + ": " + join(h.baseItems));
             }

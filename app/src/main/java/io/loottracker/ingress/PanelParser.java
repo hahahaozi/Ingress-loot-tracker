@@ -143,6 +143,18 @@ public final class PanelParser {
     private PanelParser() {
     }
 
+    /**
+     * 界面固定文案（永远不是传送门名）。
+     *
+     * <p>为什么需要黑名单：门名没有固定形态，任何 2 个字以上的文本都可能被当成门名。
+     * 实测把无人机控制条的「召回」当成了门名，凭空多出一次 hack。这里只拦**整串完全等于**
+     * 这些文案的情况——门名里含有这些词（如「移动迷宫」）仍然允许。</p>
+     */
+    private static final java.util.Set<String> CHROME_WORDS = new java.util.HashSet<>(java.util.Arrays.asList(
+            "召回", "遥控", "遥控机画面", "移动", "倒计时", "返回", "确认", "取消",
+            "完成", "重做", "物品栏", "攻击", "状态", "绑定", "充能", "入侵",
+            "入侵奖励", "速度奖励", "已申领小目标", "奖励物品"));
+
     /** 归一化：去空白、统一乘号/大小写、全角转半角。 */
     static String normalize(String s) {
         if (s == null) {
@@ -317,6 +329,16 @@ public final class PanelParser {
     private static String classifyHeader(String header) {
         String n = normalize(header);
         if (n.isEmpty()) {
+            return null;
+        }
+        // 界面文案（不是门名）。无人机控制条上的「召回 / 遥控 / 移动」曾整条被当成门名，
+        // 凭空造出一次 hack（实测：calibrate 后的 ROI 把底栏文字切进标题区导致）。
+        if (CHROME_WORDS.contains(n)) {
+            return null;
+        }
+        // 物品名被误读成标题（实测「三量塔护盾」被当成门名，凭空造出一次 hack）。
+        // 词表里有的名字一律不当门名。
+        if (!ItemCatalog.canonical(header).isEmpty()) {
             return null;
         }
         if (n.contains("奖励物品") || n.contains("获得物品") || n.contains("bonus")

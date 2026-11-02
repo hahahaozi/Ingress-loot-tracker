@@ -35,11 +35,14 @@ public final class LootDbSelfTest {
         int before = db.recordCount();
 
         List<HackRecord> records = buildSamples();
-        int inserted = db.saveSession(records);
-        checks.add(check("首次写入 3 条", inserted == 3, "inserted=" + inserted));
+        java.util.List<String> totals = new ArrayList<>();
+        LootDb.SaveResult first = db.saveSession(records);
+        checks.add(check("首次写入 3 条", first.inserted == 3, "inserted=" + first.inserted));
 
-        int again = db.saveSession(records);
-        checks.add(check("重复写入幂等（应为 0）", again == 0, "inserted=" + again));
+        LootDb.SaveResult again = db.saveSession(records);
+        checks.add(check("重复写入幂等（应为 0 新增 0 更新）",
+                again.inserted == 0 && again.updated == 0,
+                "inserted=" + again.inserted + " updated=" + again.updated));
 
         List<HackRecord> back = db.queryRecent(200);
         HackRecord a = find(back, records.get(0).recordId());
@@ -76,11 +79,26 @@ public final class LootDbSelfTest {
                 a2 == null ? "读回失败" : "command_mode=" + a2.commandModeOverride
                         + " mode=" + a2.mode));
 
+        // 内容变了（规则改进后重跑）时要「替换」而不是静默丢弃，且不能覆盖手工标记（ADR-018）
+        if (a2 != null) {
+            HackRecord a3 = find(db.queryRecent(200), a2.recordId());
+            if (a3 != null) {
+                a3.baseItems.add(item("L1", "x1", "破甲弹"));
+                LootDb.SaveResult upd = db.saveSession(java.util.Collections.singletonList(a3));
+                HackRecord a4 = find(db.queryRecent(200), a3.recordId());
+                checks.add(check("内容变化时替换并保留手工标记",
+                        upd.updated == 1 && a4 != null && a4.baseCount() == 3
+                                && "DRONE_MANUAL".equals(a4.commandModeOverride),
+                        "updated=" + upd.updated + " base=" + (a4 == null ? "-" : a4.baseCount())
+                                + " mode=" + (a4 == null ? "-" : a4.commandModeOverride)));
+            }
+        }
+
         // 规范名映射（ADR-016）：中文 → 英文词表
         int resonatorQty = 0;
         int xmpQty = 0;
         for (LootDb.ItemTotal t : db.itemTotals()) {
-            extra.append("    ").append(t).append('\n');
+            totals.add(t.toString());
             if ("Resonator".equals(t.item)) {
                 resonatorQty += t.quantity;
             }
@@ -129,7 +147,11 @@ public final class LootDbSelfTest {
                     .append(", \"detail\": ").append(q(chk[2])).append('}')
                     .append(i == checks.size() - 1 ? "\n" : ",\n");
         }
-        sb.append("  ],\n  \"itemTotals\": [\n").append(extra).append("  ]\n}\n");
+        sb.append("  ],\n  \"itemTotals\": [");
+        for (int i = 0; i < totals.size(); i++) {
+            sb.append(i == 0 ? "\n" : ",\n").append("    ").append(q(totals.get(i)));
+        }
+        sb.append("\n  ]\n}\n");
 
         String report = sb.toString();
         Log.i(TAG, "db selftest pass=" + pass + "\n" + report);

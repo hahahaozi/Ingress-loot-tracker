@@ -39,13 +39,15 @@ public final class HackIngest {
         public int bonusItems;
         /** 实际新增到数据库的条数（重复归组时为 0）。 */
         public int inserted;
+        /** 内容变化而被替换的条数（规则改进后重跑时会出现）。 */
+        public int updated;
 
         /** 一行摘要，写日志用。 */
         public String brief() {
             return "OCR " + ocrFiles + " 文件 / 可用帧 " + usableFrames
                     + " → 记录 " + records + "（成功 " + hacks + "、失败 " + failed
                     + "、无归属 " + drops + "），原始掉落 " + baseItems
-                    + " 件、画符奖励 " + bonusItems + " 件，入库 " + inserted + " 条";
+                    + " 件、画符奖励 " + bonusItems + " 件，入库 " + inserted + " 条（更新 " + updated + " 条）";
         }
 
         /** 结构化输出，方便 adb pull 回来对账。 */
@@ -59,7 +61,8 @@ public final class HackIngest {
                     + "  \"drops\": " + drops + ",\n"
                     + "  \"baseItems\": " + baseItems + ",\n"
                     + "  \"bonusItems\": " + bonusItems + ",\n"
-                    + "  \"inserted\": " + inserted + "\n"
+                    + "  \"inserted\": " + inserted + ",\n"
+                    + "  \"updated\": " + updated + "\n"
                     + "}\n";
         }
     }
@@ -105,7 +108,24 @@ public final class HackIngest {
             s.baseItems += r.baseCount();
             s.bonusItems += r.bonusCount();
         }
-        s.inserted = db.saveSession(records);
+        LootDb.SaveResult saved = db.saveSession(records);
+        s.inserted = saved.inserted;
+        s.updated = saved.updated;
+
+        // HUD 只显示「本次掉落明细」（ADR-017）：取本次归组里最后一条成功 hack。
+        HackRecord latest = null;
+        for (HackRecord r : records) {
+            if (!r.failed) {
+                latest = r;
+            }
+        }
+        if (latest == null && !records.isEmpty()) {
+            latest = records.get(records.size() - 1);
+        }
+        ProbeState state = ProbeState.get();
+        state.lastLootSummary = latest == null ? "" : latest.hudText(4);
+        state.notifyChanged();
+
         return s;
     }
 }

@@ -144,6 +144,7 @@ public class OverlayHudService extends Service {
         try {
             startForegroundInternal();
             showHud();
+            loadLatestFromDbOnce();
         } catch (Throwable t) {
             // 启动期异常只记录：已经挂上的 HUD 绝不能被一次 START 失败拆掉
             reportError("启动悬浮窗失败（仅记录，不停服）", t);
@@ -166,6 +167,32 @@ public class OverlayHudService extends Service {
     }
 
     /* ===================== HUD ===================== */
+
+    /**
+     * 开 HUD 时先把**最近一条记录**读出来当初始内容。
+     *
+     * <p>否则服务重启后 HUD 会一直显示「等待面板…」，直到下一次归组发生——
+     * 而 ADR-017 要的是「本次掉落明细」，重启后看最近一次才是符合直觉的。</p>
+     *
+     * <p>放后台线程：读库不在主线程做。</p>
+     */
+    private void loadLatestFromDbOnce() {
+        new Thread(() -> {
+            try {
+                ProbeState state = ProbeState.get();
+                if (state.lastLootSummary != null && !state.lastLootSummary.isEmpty()) {
+                    return;
+                }
+                java.util.List<HackRecord> recent = LootDb.get(this).queryRecent(1);
+                if (!recent.isEmpty()) {
+                    state.lastLootSummary = recent.get(0).hudText(4);
+                    state.notifyChanged();
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "load latest record failed", t);
+            }
+        }, "hud-latest").start();
+    }
 
     private void showHud() {
         if (attached) {
@@ -192,7 +219,7 @@ public class OverlayHudService extends Service {
         card.setBackground(background);
 
         TextView title = new TextView(this);
-        title.setText("M0 HUD");
+        title.setText("掉落统计");
         title.setTextColor(Color.WHITE);
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
         title.setTypeface(Typeface.DEFAULT_BOLD);
@@ -413,24 +440,20 @@ public class OverlayHudService extends Service {
         }
 
         ProbeState.Snapshot s = ProbeState.get().snapshot();
-        StringBuilder sb = new StringBuilder(256);
-        sb.append("fps ").append(fmt(s.fps, 2))
-                .append("  frames ").append(s.frames).append('\n');
-        sb.append("luma ").append(fmt(s.meanLuma, 1))
-                .append("  sd ").append(fmt(s.lumaStdDev, 1)).append('\n');
-        sb.append("黑屏/black ").append(s.blackSuspected ? "是 yes" : "否 no").append('\n');
-        sb.append("colors ").append(s.distinctColors).append('\n');
-        sb.append("size ").append(s.sourceWidth).append('x').append(s.sourceHeight).append('\n');
-        sb.append("thermal ").append(s.thermalStatus)
-                .append("  cpu ").append(fmt(s.cpuPercent, 1)).append("%\n");
-        if (touchThrough) {
-            long remainMs = Math.max(0L, passThroughUntilMs - SystemClock.elapsedRealtime());
-            sb.append("穿透 pass-through ").append((remainMs + 999L) / 1000L).append("s\n");
+
+        // ADR-017：HUD **只显示本次掉落明细**，不显示历史/累计，也不显示探针诊断指标。
+        // 位置在屏幕左上（x=24, y=200），OCR 区域从 y≈0.302 开始，所以 HUD 不会污染识别结果；
+        // 若以后改动 HUD 位置或高度，必须重新核对 PANEL_ROI_REGIONS。
+        String loot = ProbeState.get().lastLootSummary;
+        StringBuilder sb = new StringBuilder(192);
+        if (loot == null || loot.isEmpty()) {
+            sb.append("等待面板…\n");
         } else {
-            sb.append("可点 touchable\n");
+            sb.append(loot);
         }
+        // 只保留一条抓屏状态：没在抓的时候用户需要知道「为什么没新数据」
         if (!s.capturing) {
-            sb.append("未抓屏 no capture\n");
+            sb.append("（未抓屏）\n");
         }
         metricsView.setText(sb.toString());
     }
