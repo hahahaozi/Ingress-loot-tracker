@@ -94,6 +94,9 @@ public final class GlyphDetector {
      */
     private static final int TARGET_WIDTH = 316;
 
+    /** 符阵区域允许的平均亮度上限：符阵界面是纯黑底（实测 <20），App 白底远高于此。 */
+    private static final double DARK_SCREEN_MEAN = 60.0;
+
     /** 检测采样图的宽度（{@link GlyphStrokeReader} 需要按同一口径换算坐标）。 */
     public static int targetWidth() {
         return TARGET_WIDTH;
@@ -260,6 +263,19 @@ public final class GlyphDetector {
                 continue;
             }
             Result fit = fitLattice(rows, start, r, w, h);
+            if (fit != null && fit.found && fit.layout != null) {
+                // 同样要求背景够暗：亮底界面即使行分布巧合对上，也不是画符界面
+                double fitMean = meanLumInBox(argb, width, stride, w, h,
+                        fit.layout.cx - fit.layout.sizeX * 0.6,
+                        fit.layout.cy - fit.layout.sizeY * 0.12,
+                        fit.layout.cx + fit.layout.sizeX * 0.6,
+                        fit.layout.cy + fit.layout.sizeY * 1.06);
+                if (fitMean > DARK_SCREEN_MEAN) {
+                    fit.found = false;
+                    fit.detail = fit.detail + String.format(java.util.Locale.US,
+                            " 背景不够暗(%.0f)", fitMean);
+                }
+            }
             if (fit != null) {
                 return fit;
             }
@@ -295,11 +311,42 @@ public final class GlyphDetector {
         return out;
     }
 
-    /** 已知几何时：逐点在窗口内找亮点（笔画填满中心也没关系，亮了就算）。 */
-    private static Result verifyAtLayout(int[] argb, int width, int height, int stride,
+
+    /** 采样区域（采样图坐标）的平均亮度。 */
+    private static double meanLumInBox(int[] argb, int width, int stride, int w, int h,
+                                       double x1, double y1, double x2, double y2) {
+        int xa = Math.max(0, (int) Math.floor(x1));
+        int xb = Math.min(w - 1, (int) Math.ceil(x2));
+        int ya = Math.max(0, (int) Math.floor(y1));
+        int yb = Math.min(h - 1, (int) Math.ceil(y2));
+        long sum = 0;
+        int n = 0;
+        for (int y = ya; y <= yb; y += 2) {
+            for (int x = xa; x <= xb; x += 2) {
+                int p = argb[(y * stride) * width + (x * stride)];
+                int r8 = (p >> 16) & 0xFF;
+                int g8 = (p >> 8) & 0xFF;
+                int b8 = p & 0xFF;
+                sum += (r8 * 299 + g8 * 587 + b8 * 114) / 1000;
+                n++;
+            }
+        }
+        return n == 0 ? 255 : (double) sum / n;
+    }
+    /** 已知几何时：逐点在窗口内找亮点（笔画填满中心也没关系，亮了就算）。 */    private static Result verifyAtLayout(int[] argb, int width, int height, int stride,
                                          int w, int h, Layout known) {
         Result r = new Result();
         r.layout = known;
+        // 先看背景：符阵界面是**纯黑**的。App 自己的白色界面在 11 个位置上都有亮点，
+        // 只查亮点会把「正在看 App」误判成「正在画符」（实测真机 auto-record 被误触发）。
+        double mean = meanLumInBox(argb, width, stride, w, h,
+                known.cx - known.sizeX * 0.6, known.cy - known.sizeY * 0.12,
+                known.cx + known.sizeX * 0.6, known.cy + known.sizeY * 1.06);
+        if (mean > DARK_SCREEN_MEAN) {
+            r.detail = String.format(java.util.Locale.US,
+                    "背景不够暗（平均亮度 %.0f），不是画符界面", mean);
+            return r;
+        }
         int matched = 0;
         // 窗口必须**很紧**：实测落笔帧里路径节点被填成实心白点、未经过的是空心环，
         // 两者在 ±4 px 内都有亮像素；放宽到 ±11 px 就变成「附近有亮就算」，
@@ -319,8 +366,7 @@ public final class GlyphDetector {
         return r;
     }
 
-    private static boolean brightNear(int[] argb, int width, int stride, int w, int h,
-                                      double sx, double sy, double radius) {
+    private static boolean brightNear(int[] argb, int width, int stride, int w, int h,                                      double sx, double sy, double radius) {
         int x0 = (int) Math.round(sx);
         int y0 = (int) Math.round(sy);
         int rr = (int) Math.ceil(radius);
