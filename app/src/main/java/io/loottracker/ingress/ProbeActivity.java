@@ -408,8 +408,84 @@ public class ProbeActivity extends Activity {
             ocrBatch(1000, roi);
         } else if ("ocr_latest".equals(auto)) {
             ocrLatest(roi);
+        } else if ("db_selftest".equals(auto)) {
+            runDbSelfTest();
+        } else if ("ingest".equals(auto)) {
+            runIngest();
         } else {
             Log.w(TAG, "未知的 auto 动作: " + auto);
+        }
+    }
+
+    /**
+     * 自动动作 {@code db_selftest}：数据库读写自检，**不需要游戏画面**。
+     *
+     * <p>结果写到 {@code probe/db-selftest.json}，可 {@code adb pull} 回来核对。</p>
+     */
+    private void runDbSelfTest() {
+        Log.i(TAG, "auto: db_selftest");
+        new Thread(() -> {
+            String report;
+            boolean pass = false;
+            try {
+                report = LootDbSelfTest.run(getApplicationContext());
+                pass = report.contains("\"pass\": true");
+            } catch (Throwable t) {
+                Log.e(TAG, "db selftest failed", t);
+                report = "{\"pass\": false, \"error\": \"" + t.getClass().getSimpleName() + "\"}";
+            }
+            writeProbeFile("db-selftest.json", report);
+            final boolean ok = pass;
+            runOnUiThread(() -> Toast.makeText(this,
+                    ok ? "数据库自检通过" : "数据库自检失败，见 db-selftest.json",
+                    Toast.LENGTH_LONG).show());
+        }, "db-selftest").start();
+    }
+
+    /**
+     * 自动动作 {@code ingest}：把已有的 OCR 结果重新归组落库。
+     *
+     * <p>用途：改了归组规则后不用重跑 OCR（388 帧重识别要好几分钟），直接 re-ingest 即可。</p>
+     */
+    private void runIngest() {
+        File frames = CaptureService.framesDir(this);
+        File ocr = frames == null ? null : new File(frames, "ocr");
+        if (ocr == null || !ocr.isDirectory()) {
+            Toast.makeText(this, "还没有 OCR 结果（先跑 ocr_all）", Toast.LENGTH_LONG).show();
+            return;
+        }
+        Log.i(TAG, "auto: ingest " + ocr.getAbsolutePath());
+        new Thread(() -> {
+            String report;
+            try {
+                HackIngest.Summary s = HackIngest.ingest(ocr, LootDb.get(getApplicationContext()));
+                report = s.toJson();
+                Log.i(TAG, "ingest: " + s.brief());
+            } catch (Throwable t) {
+                Log.e(TAG, "ingest failed", t);
+                report = "{\"error\": \"" + t.getClass().getSimpleName() + "\"}";
+            }
+            writeProbeFile("ingest.json", report);
+            runOnUiThread(() -> Toast.makeText(this, "归组落库完成，见 ingest.json",
+                    Toast.LENGTH_LONG).show());
+        }, "loot-ingest").start();
+    }
+
+    /** 把文本写到 {@code probe/} 目录，供 adb pull。 */
+    private void writeProbeFile(String name, String content) {
+        try {
+            File dir = ProbeReport.probeDir(this);
+            if (dir == null) {
+                Log.w(TAG, "probe 目录不可用，写 " + name + " 失败");
+                return;
+            }
+            File out = new File(dir, name);
+            try (java.io.FileOutputStream fos = new java.io.FileOutputStream(out)) {
+                fos.write(content.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
+            Log.i(TAG, "wrote " + out.getAbsolutePath());
+        } catch (Throwable t) {
+            Log.e(TAG, "写 " + name + " 失败", t);
         }
     }
 

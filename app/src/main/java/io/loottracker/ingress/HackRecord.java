@@ -35,6 +35,11 @@ public final class HackRecord {
     public long closedAtMs;
     /** 现场 / 无人机（ADR-013：当前基本恒为 UNKNOWN；手工标记见 ADR-018）。 */
     public PanelParser.HackMode mode = PanelParser.HackMode.UNKNOWN;
+    /**
+     * 原始 {@code command_mode} 取值，可为手工标记 {@code DRONE_MANUAL} / {@code ONSITE_MANUAL}
+     * （ADR-018）。为空时以 {@link #mode} 为准。
+     */
+    public String commandModeOverride = "";
     /** 本次 hack 是否失败。 */
     public boolean failed;
     /** 失败原因原文（如「能量塔过热故障」）。 */
@@ -55,11 +60,19 @@ public final class HackRecord {
     /** 本会话内的序号，从 1 开始（对应 iOS 的 {@code order}）。 */
     public int orderInSession;
 
+    /** 从数据库读回时缓存的 id；新建记录时为空，由 {@link #recordId()} 现算。 */
+    String _recordId;
+
     /** 原始掉落件数（便于列表展示，不入库）。 */
     public int baseCount() {
         return baseItems.size();
     }
 
+    /** 写库用的 {@code command_mode} 取值：手工标记优先。 */
+    public String sqlCommandMode() {
+        return commandModeOverride == null || commandModeOverride.isEmpty()
+                ? mode.name() : commandModeOverride;
+    }
     /** 画符奖励件数。 */
     public int bonusCount() {
         return bonusItems.size();
@@ -73,6 +86,9 @@ public final class HackRecord {
      * 同一份数据重复归组得到同一个 id，重复导出也不会变成两条。</p>
      */
     public String recordId() {
+        if (_recordId != null) {
+            return _recordId;
+        }
         String key = sessionIndex + "/" + orderInSession + "/" + startedAtMs + "/" + portalName;
         try {
             MessageDigest md = MessageDigest.getInstance("SHA-256");

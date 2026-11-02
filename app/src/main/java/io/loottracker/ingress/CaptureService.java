@@ -581,6 +581,7 @@ public class CaptureService extends Service {
             state.ocrBusy = false;
             state.notifyChanged();
             Log.i(TAG, "ocr batch finished: " + targets.size() + " files");
+            startIngestAfterOcr(ocrDir());
             if (!capturing) {
                 stopSelf();
             }
@@ -779,9 +780,33 @@ public class CaptureService extends Service {
         state.notifyChanged();
     }
 
+    /**
+     * OCR 跑完后自动归组落库（M1-2）。
+     *
+     * <p>放后台线程：388 帧的读取 + 分组约几十毫秒到数百毫秒，但落库不该阻塞 OCR 回调线程。
+     * 结果写一份 {@code probe/ingest.json}，方便 {@code adb pull} 回来和 PC 脚本对账。</p>
+     */
+    private void startIngestAfterOcr(final File ocrDir) {
+        if (ocrDir == null) {
+            return;
+        }
+        final Context app = getApplicationContext();
+        new Thread(() -> {
+            try {
+                HackIngest.Summary s = HackIngest.ingest(ocrDir, LootDb.get(app));
+                File root = ProbeReport.probeDir(app);
+                if (root != null) {
+                    writeText(new File(root, "ingest.json"), s.toJson());
+                }
+                Log.i(TAG, "ingest: " + s.brief());
+            } catch (Throwable t) {
+                reportError("归组落库失败", t);
+            }
+        }, "loot-ingest").start();
+    }
+
     /** frames/ocr 目录，按需创建。 */
-    private File ocrDir() {
-        File base = framesDir(this);
+    private File ocrDir() {        File base = framesDir(this);
         if (base == null) {
             return null;
         }

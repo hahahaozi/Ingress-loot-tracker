@@ -1,0 +1,111 @@
+package io.loottracker.ingress;
+
+import java.io.File;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * 把一次批量 OCR 的产物（{@code *.ocr.txt}）归组并落库——M1-2 的链路层。
+ *
+ * <p>为什么吃 {@code .ocr.txt} 而不是再解析 PNG：OCR 已经跑完并把原文落在磁盘上，
+ * 归组只需要文本。这样归组可以**反复重跑**（改规则后不用重新识别 388 张图），
+ * 也让离线校验器（{@code tools/GrouperCheck.java}）与 App 走**完全相同**的代码路径。</p>
+ */
+public final class HackIngest {
+
+    private HackIngest() {
+    }
+
+    /** 一次归组落库的统计。 */
+    public static final class Summary {
+        /** 扫到的 OCR 文件数。 */
+        public int ocrFiles;
+        /** 可用帧（有物品或是失败提示）数。 */
+        public int usableFrames;
+        /** 归组出的记录条数。 */
+        public int records;
+        /** 其中成功 hack。 */
+        public int hacks;
+        /** 其中失败的 hack。 */
+        public int failed;
+        /** 其中无归属掉落（录制从中间开始）。 */
+        public int drops;
+        /** 原始掉落件数。 */
+        public int baseItems;
+        /** 画符奖励件数。 */
+        public int bonusItems;
+        /** 实际新增到数据库的条数（重复归组时为 0）。 */
+        public int inserted;
+
+        /** 一行摘要，写日志用。 */
+        public String brief() {
+            return "OCR " + ocrFiles + " 文件 / 可用帧 " + usableFrames
+                    + " → 记录 " + records + "（成功 " + hacks + "、失败 " + failed
+                    + "、无归属 " + drops + "），原始掉落 " + baseItems
+                    + " 件、画符奖励 " + bonusItems + " 件，入库 " + inserted + " 条";
+        }
+
+        /** 结构化输出，方便 adb pull 回来对账。 */
+        public String toJson() {
+            return "{\n"
+                    + "  \"ocrFiles\": " + ocrFiles + ",\n"
+                    + "  \"usableFrames\": " + usableFrames + ",\n"
+                    + "  \"records\": " + records + ",\n"
+                    + "  \"hacks\": " + hacks + ",\n"
+                    + "  \"failed\": " + failed + ",\n"
+                    + "  \"drops\": " + drops + ",\n"
+                    + "  \"baseItems\": " + baseItems + ",\n"
+                    + "  \"bonusItems\": " + bonusItems + ",\n"
+                    + "  \"inserted\": " + inserted + "\n"
+                    + "}\n";
+        }
+    }
+
+    /**
+     * 归组并落库。
+     *
+     * @param ocrDir 含 {@code *.ocr.txt} 的目录
+     * @param db     数据库
+     * @throws IOException 读文件失败
+     */
+    public static Summary ingest(File ocrDir, LootDb db) throws IOException {
+        Summary s = new Summary();
+        if (ocrDir == null || !ocrDir.isDirectory()) {
+            return s;
+        }
+        File[] files = ocrDir.listFiles((d, name) -> name.endsWith(".ocr.txt"));
+        if (files == null) {
+            return s;
+        }
+
+        List<HackFrame> frames = new ArrayList<>();
+        for (File f : files) {
+            s.ocrFiles++;
+            String text = new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8);
+            HackFrame frame = HackFrame.fromOcr(f.getName(), text);
+            if (frame != null) {
+                frames.add(frame);
+            }
+        }
+        s.usableFrames = frames.size();
+
+        List<HackRecord> records = HackGrouper.group(frames, HackGrouper.Options.DEFAULTS);
+        s.records = records.size();
+        for (HackRecord r : records) {
+            if (r.kind == HackRecord.Kind.DROP) {
+                s.drops++;
+            } else if (r.failed) {
+                s.failed++;
+            } else {
+                s.hacks++;
+            }
+            s.baseItems += r.baseCount();
+            s.bonusItems += r.bonusCount();
+        }
+        s.inserted = db.saveSession(records);
+        return s;
+    }
+}
