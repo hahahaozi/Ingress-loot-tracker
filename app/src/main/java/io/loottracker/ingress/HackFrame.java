@@ -56,6 +56,19 @@ public final class HackFrame {
     private static final Pattern P_BAD_HEADER_LEVEL = Pattern.compile("(?i)L\\s*\\d");
     private static final Pattern P_BAD_HEADER_COUNT = Pattern.compile("(?i)x\\s*\\d");
 
+    /**
+     * 传送门信息卡上的距离行（实测形如 {@code 648.7 公里}）。
+     *
+     * <p>为什么要单独拦：信息卡左侧的物品清单（{@code L7 x1 XMP 能量炮}…）与掉落面板
+     * **排版完全同形**，14:48 那段无人机录像就被它造出一条假记录。判据是：
+     * 有距离行、且**没有**「奖励物品:」标题 → 这不是掉落面板。</p>
+     */
+    private static final Pattern P_DISTANCE = Pattern.compile("\\d+(?:\\.\\d+)?\\s*(?:公里|km)",
+            Pattern.CASE_INSENSITIVE);
+    /** 明确的奖励面板标题。 */
+    private static final Pattern P_BONUS_TITLE = Pattern.compile("奖励物品|获得物品|gained|bonus",
+            Pattern.CASE_INSENSITIVE);
+
     /** {@code [roi2] 文本} → 只取文本部分。 */
     private static final Pattern P_ROI_PREFIX = Pattern.compile("^\\[roi\\d+\\]\\s*");
 
@@ -105,6 +118,12 @@ public final class HackFrame {
         }
 
         PanelParser.Result parsed = PanelParser.parse(ocrText);
+
+        // 传送门信息卡过滤：有「xxx 公里」距离行、且没有「奖励物品:」标题 → 不是掉落面板。
+        // 14:48 的无人机录像里，卡片左侧的 L7 x1 XMP 能量炮 被当成画符奖励，造出一条假记录。
+        if (!P_BONUS_TITLE.matcher(ocrText).find() && P_DISTANCE.matcher(ocrText).find()) {
+            return null;
+        }
 
         // 1) 垃圾物品过滤
         List<PanelParser.Item> items = new ArrayList<>();
