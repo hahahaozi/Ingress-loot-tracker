@@ -39,12 +39,48 @@ public final class GlyphDetector {
         /** 命中率 0..1。 */
         public double score;
         public String detail = "";
+        /** 本次成功拟合出的符阵几何（供后续帧复用）。 */
+        public Layout layout;
 
         @Override
         public String toString() {
             return (found ? "FOUND" : "no") + " blobs=" + blobs + " matched=" + matched
                     + " score=" + String.format(java.util.Locale.US, "%.2f", score)
                     + (detail.isEmpty() ? "" : " (" + detail + ")");
+        }
+    }
+
+    /**
+     * 符阵在画面上的几何（归一化到检测采样图的像素）。
+     *
+     * <p><b>为什么要记住它</b>：画符时笔画连的是**节点中心**，路径上的圆环会被线填满、
+     * 与线粘成一块，靠连通域找点必然崩。但符阵的位置在一次 hack 内是固定的，
+     * 所以在「未落笔」的干净帧上量一次几何，之后每帧只在 11 个已知位置查亮点即可——
+     * 笔画填不填中心都不影响判定。</p>
+     */
+    public static final class Layout {
+        public final double cx;
+        public final double cy;
+        public final double sizeX;
+        public final double sizeY;
+        /** 该几何所属的采样图尺寸（不同尺寸不能复用）。 */
+        public final int w;
+        public final int h;
+
+        public Layout(double cx, double cy, double sizeX, double sizeY, int w, int h) {
+            this.cx = cx;
+            this.cy = cy;
+            this.sizeX = sizeX;
+            this.sizeY = sizeY;
+            this.w = w;
+            this.h = h;
+        }
+
+        @Override
+        public String toString() {
+            return String.format(java.util.Locale.US,
+                    "layout(cx=%.1f cy=%.1f sizeX=%.1f sizeY=%.1f %dx%d)",
+                    cx, cy, sizeX, sizeY, w, h);
         }
     }
 
@@ -72,6 +108,16 @@ public final class GlyphDetector {
 
     /** 检测一帧。{@code argb} 为 ARGB_8888 像素。 */
     public static Result detect(int[] argb, int width, int height) {
+        return detect(argb, width, height, null);
+    }
+
+    /**
+     * 检测一帧；若已知这局的符阵几何（{@link Layout}），优先用「按位置查亮点」的快速路径。
+     *
+     * <p>落笔状态下笔画会把节点中心填满、与线粘成大块，连通域法必然漏判；
+     * 但只要位置固定，直接查 11 个点是稳的。位置对不上时自动落回完整检测。</p>
+     */
+    public static Result detect(int[] argb, int width, int height, Layout known) {
         Result r = new Result();
         if (argb == null || width < 40 || height < 40 || argb.length < width * height) {
             r.detail = "输入不合法";
@@ -84,6 +130,15 @@ public final class GlyphDetector {
         if (w < 40 || h < 40) {
             r.detail = "图太小";
             return r;
+        }
+
+        // 快速路径：已知这局的符阵几何 → 只查 11 个位置（落笔状态也能判）
+        if (known != null && known.w == w && known.h == h) {
+            Result fast = verifyAtLayout(argb, width, height, stride, w, h, known);
+            if (fast.found) {
+                return fast;
+            }
+            // 位置对不上（换了界面/缩放变了）→ 落回完整检测
         }
 
         // 1) 降采样 + 二值化
@@ -199,7 +254,7 @@ public final class GlyphDetector {
             if (!ok) {
                 continue;
             }
-            Result fit = fitLattice(rows, start, r);
+            Result fit = fitLattice(rows, start, r, w, h);
             if (fit != null) {
                 return fit;
             }
@@ -235,8 +290,57 @@ public final class GlyphDetector {
         return out;
     }
 
+    /** 已知几何时：逐点在窗口内找亮点（笔画填满中心也没关系，亮了就算）。 */
+    private static Result verifyAtLayout(int[] argb, int width, int height, int stride,
+                                         int w, int h, Layout known) {
+        Result r = new Result();
+        r.layout = known;
+        int matched = 0;
+        // 窗口必须**很紧**：实测落笔帧里路径节点被填成实心白点、未经过的是空心环，
+        // 两者在 ±4 px 内都有亮像素；放宽到 ±11 px 就变成「附近有亮就算」，
+        // 面板/文字帧会被误判（实测 4 张负样本全中）。
+        double radius = Math.max(3.0, Math.max(known.sizeX, known.sizeY) * 0.015);
+        for (int node = 0; node < GlyphGrid.NODE_COUNT; node++) {
+            double ex = known.cx + (GlyphGrid.POS[node][0] - 0.5) * known.sizeX;
+            double ey = known.cy + GlyphGrid.POS[node][1] * known.sizeY;
+            if (brightNear(argb, width, stride, w, h, ex, ey, radius)) {
+                matched++;
+            }
+        }
+        r.matched = matched;
+        r.score = matched / (double) GlyphGrid.NODE_COUNT;
+        r.found = matched >= 10;
+        r.detail = "已知几何核对 matched=" + matched;
+        return r;
+    }
+
+    private static boolean brightNear(int[] argb, int width, int stride, int w, int h,
+                                      double sx, double sy, double radius) {
+        int x0 = (int) Math.round(sx);
+        int y0 = (int) Math.round(sy);
+        int rr = (int) Math.ceil(radius);
+        for (int dy = -rr; dy <= rr; dy++) {
+            for (int dx = -rr; dx <= rr; dx++) {
+                int x = x0 + dx;
+                int y = y0 + dy;
+                if (x < 0 || y < 0 || x >= w || y >= h) {
+                    continue;
+                }
+                int p = argb[(y * stride) * width + (x * stride)];
+                int r8 = (p >> 16) & 0xFF;
+                int g8 = (p >> 8) & 0xFF;
+                int b8 = p & 0xFF;
+                int lum = (r8 * 299 + g8 * 587 + b8 * 114) / 1000;
+                if (lum >= 150) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     /** 用这 7 行拟合包围盒，再逐点核对 11 个格点。 */
-    private static Result fitLattice(List<List<double[]>> rows, int start, Result base) {
+    private static Result fitLattice(List<List<double[]>> rows, int start, Result base, int w, int h) {
         double[] rowY = new double[7];
         for (int k = 0; k < 7; k++) {
             double sum = 0;
@@ -287,6 +391,10 @@ public final class GlyphDetector {
         r.found = matched >= 10;
         r.detail = String.format(java.util.Locale.US,
                 "拟合 sizeX=%.1f sizeY=%.1f tol=%.1f", sizeX, sizeY, tol);
+        if (r.found) {
+            // 记住几何：后续落笔帧走「按位置查亮点」的快速路径
+            r.layout = new Layout(centerX, top, sizeX, sizeY, w, h);
+        }
         return r;
     }
 

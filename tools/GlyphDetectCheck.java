@@ -77,6 +77,34 @@ public final class GlyphDetectCheck {
             }
         }
 
+        // ---- 关键交叉验证：已知几何下，负样本不能被误判 ----
+        // 真实设备会把符阵几何缓存下来复用；此时面板帧如果恰好在这 11 个位置上有亮点，
+        // 就会误触发自动采集。这里用真机符阵帧拟合出的几何，去跑所有负样本。
+        GlyphDetector.Result pos = detect(load("captures/detect-samples/glyph-positive-1.png"));
+        if (pos.layout == null) {
+            check("能从真机符阵帧拟合出几何", false, pos.toString());
+        } else {
+            check("能从真机符阵帧拟合出几何", true, pos.layout.toString());
+            Path p2 = Paths.get(dir);
+            File[] fs = p2.toFile().listFiles((d, n) -> n.toLowerCase().endsWith(".png"));
+            if (fs != null) {
+                for (File f : fs) {
+                    if (f.getName().toLowerCase().contains("glyph-")) {
+                        continue;
+                    }
+                    BufferedImage img = ImageIO.read(f);
+                    if (img == null) {
+                        continue;
+                    }
+                    int ww = img.getWidth();
+                    int hh = img.getHeight();
+                    int[] a = img.getRGB(0, 0, ww, hh, null, 0, ww);
+                    GlyphDetector.Result rr = GlyphDetector.detect(a, ww, hh, pos.layout);
+                    check("已知几何下负样本仍不误判：" + f.getName(), !rr.found, rr.toString());
+                }
+            }
+        }
+
         System.out.println();
         if (failures == 0) {
             System.out.println("结果: PASS");
@@ -93,6 +121,10 @@ public final class GlyphDetectCheck {
         int[] argb = new int[w * h];
         img.getRGB(0, 0, w, h, argb, 0, w);
         return GlyphDetector.detect(argb, w, h);
+    }
+
+    private static BufferedImage load(String path) throws Exception {
+        return ImageIO.read(new File(path));
     }
 
     /** 合成一张符阵图：深蓝背景 + 白色圆点（可选一条连线）。 */

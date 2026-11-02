@@ -31,6 +31,8 @@ public final class SessionAnalyze {
         Arrays.sort(files, (a, b) -> a.getName().compareTo(b.getName()));
 
         List<Row> rows = new ArrayList<>();
+        // 模拟设备行为：一旦拟合出符阵几何就复用到后续帧（落笔状态靠它判定）
+        GlyphDetector.Layout layout = null;
         for (File f : files) {
             BufferedImage img = ImageIO.read(f);
             if (img == null) {
@@ -49,7 +51,10 @@ public final class SessionAnalyze {
                     argb[y * w2 + x] = full[srcRow + Math.min(w - 1, x * step)];
                 }
             }
-            GlyphDetector.Result r = GlyphDetector.detect(argb, w2, h2);
+            GlyphDetector.Result r = GlyphDetector.detect(argb, w2, h2, layout);
+            if (r.layout != null) {
+                layout = r.layout;
+            }
             Row row = new Row();
             row.name = f.getName();
             row.time = row.name.replaceAll(".*frame_(\\d{8}_\\d{6}_\\d{3}).*", "$1");

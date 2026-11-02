@@ -89,6 +89,38 @@ public final class SettingsPrefs {
         prefs(context).edit().putBoolean(KEY_AUTO_RECORD_GLYPH, on).apply();
     }
 
+    /** 符阵几何的持久化键（同一台设备上位置固定，重启后可直接复用）。 */
+    private static final String KEY_GLYPH_LAYOUT = "glyph_layout";
+
+    /** 保存符阵几何（检测到就记下来）。 */
+    public static void saveGlyphLayout(Context context, GlyphDetector.Layout layout) {
+        if (layout == null) {
+            return;
+        }
+        String v = layout.cx + "," + layout.cy + "," + layout.sizeX + ","
+                + layout.sizeY + "," + layout.w + "," + layout.h;
+        prefs(context).edit().putString(KEY_GLYPH_LAYOUT, v).apply();
+    }
+
+    /** 读取上次的符阵几何；没有或格式不对返回 null。 */
+    public static GlyphDetector.Layout loadGlyphLayout(Context context) {
+        String v = prefs(context).getString(KEY_GLYPH_LAYOUT, null);
+        if (v == null || v.trim().isEmpty()) {
+            return null;
+        }
+        String[] p = v.split(",");
+        if (p.length != 6) {
+            return null;
+        }
+        try {
+            return new GlyphDetector.Layout(Double.parseDouble(p[0]), Double.parseDouble(p[1]),
+                    Double.parseDouble(p[2]), Double.parseDouble(p[3]),
+                    Integer.parseInt(p[4].trim()), Integer.parseInt(p[5].trim()));
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
     /** 还原全部默认值（不动 ROI 校准）。 */
     public static void resetDefaults(Context context) {
         prefs(context).edit().clear().apply();

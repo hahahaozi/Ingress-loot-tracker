@@ -194,7 +194,11 @@ public final class LootCommands {
                     argb[y * w2 + x] = full[srcRow + Math.min(w - 1, x * step)];
                 }
             }
-            GlyphDetector.Result r = GlyphDetector.detect(argb, w2, h2);
+            GlyphDetector.Result r = GlyphDetector.detect(argb, w2, h2,
+                    SettingsPrefs.loadGlyphLayout(context));
+            if (r.layout != null) {
+                SettingsPrefs.saveGlyphLayout(context, r.layout);
+            }
             String json = "{\n  \"frame\": \"" + frameName + "\",\n  \"found\": " + r.found
                     + ",\n  \"blobs\": " + r.blobs + ",\n  \"matched\": " + r.matched
                     + ",\n  \"score\": " + String.format(java.util.Locale.US, "%.3f", r.score)

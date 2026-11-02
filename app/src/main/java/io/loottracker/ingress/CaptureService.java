@@ -464,6 +464,8 @@ public class CaptureService extends Service {
 
     /** 当前录制是不是「自动开的」（决定到点能不能自动停）。 */
     private boolean autoRecordActive;
+    /** 已知符阵几何：首次拟合出来后缓存（并持久化），落笔帧靠它判定。 */
+    private GlyphDetector.Layout glyphLayout;
     /** 最近一次检测到符阵的时刻。 */
     private long lastGlyphSeenMs;
     /** 最近一次跑检测的时刻（节流用）。 */
@@ -481,6 +483,10 @@ public class CaptureService extends Service {
                                  int rowStride, int pixelStride, long nowMs) {
         if (!SettingsPrefs.autoRecordOnGlyph(this)) {
             return;
+        }
+        if (glyphLayout == null) {
+            // 启动后第一次：先试上次持久化的几何（同一台设备位置固定）
+            glyphLayout = SettingsPrefs.loadGlyphLayout(this);
         }
         if (nowMs - lastDetectMs < AUTO_DETECT_INTERVAL_MS) {
             return;
@@ -507,7 +513,13 @@ public class CaptureService extends Service {
                     argb[y * w2 + x] = 0xFF000000 | (r << 16) | (g << 8) | b;
                 }
             }
-            res = GlyphDetector.detect(argb, w2, h2);
+            res = GlyphDetector.detect(argb, w2, h2, glyphLayout);
+            if (res.layout != null && glyphLayout == null) {
+                // 首次拟合出几何：缓存 + 持久化，之后落笔帧也能判
+                glyphLayout = res.layout;
+                SettingsPrefs.saveGlyphLayout(this, glyphLayout);
+                Log.i(TAG, "glyph layout learned: " + glyphLayout);
+            }
         } catch (Throwable t) {
             Log.w(TAG, "glyph detect failed", t);
             return;
