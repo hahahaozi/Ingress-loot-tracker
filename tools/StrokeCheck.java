@@ -1,4 +1,5 @@
 import io.loottracker.ingress.GlyphDetector;
+import io.loottracker.ingress.GlyphGrid;
 import io.loottracker.ingress.GlyphStrokeReader;
 import io.loottracker.ingress.GlyphTable;
 
@@ -91,45 +92,50 @@ public final class StrokeCheck {
             fr.glyph = s.name;
             fr.edges = s.edges.size();
             fr.visited = new java.util.LinkedHashSet<>(s.visited);
+            fr.edgeSet = new java.util.LinkedHashSet<>(s.edges);
             fr.slot = GlyphStrokeReader.detectSlot(argb, w, h);
             drawing.add(fr);
         }
 
-        // ---- 1.5) 合并：相邻笔画若后一笔包含前一笔的节点集合，说明是同一次没画完（节点闪断导致误切）
-
-        // ---- 1) 切分：优先用「金色高亮槽位」——它既切分又给顺序；
-        //         检测不到金色时退回「被经过节点单调增长」。
+        // ---- 1) 用「金色高亮槽位」的变化沿切分笔画 ----
+        //   同一格的连续帧 = 一个笔画；槽位变化 = 开始画下一个。
+        //   槽位检测不到（-1）时，退化成「被经过节点是否包含上一帧」。
         List<Stroke> strokes = new ArrayList<>();
         Stroke cur = null;
         Set<Integer> lastVisited = null;
+        int prevSlot = -1;
         for (Frame fr : drawing) {
             boolean newGlyph;
-            if (fr.slot >= 0 && cur != null && cur.slot >= 0) {
-                newGlyph = fr.slot != cur.slot
-                        || fr.timeMs - cur.lastMs > 4000L;
+            if (cur == null) {
+                newGlyph = true;
+            } else if (fr.slot >= 0 && prevSlot >= 0) {
+                newGlyph = fr.slot != prevSlot || fr.timeMs - cur.lastMs > 4000L;
             } else {
-                newGlyph = cur == null || lastVisited == null
+                newGlyph = lastVisited == null
                         || !fr.visited.containsAll(lastVisited)
                         || fr.timeMs - cur.lastMs > 3000L;
             }
-            if (cur == null || newGlyph) {
+            if (newGlyph) {
                 cur = new Stroke();
                 strokes.add(cur);
             }
-            if (cur.slot < 0) {
-                cur.slot = fr.slot;
-            }
             cur.add(fr);
             cur.lastMs = fr.timeMs;
+            if (fr.slot >= 0) {
+                cur.slot = fr.slot;
+                prevSlot = fr.slot;
+            }
             lastVisited = fr.visited;
         }
-        // ---- 1.5) 合并：相邻笔画若后一笔包含前一笔的节点集合，说明同一次没画完（节点闪断导致误切）
+
+        // 同一 slot 的相邻笔画合并（槽位高亮偶尔闪断）
         List<Stroke> merged = new ArrayList<>();
         for (Stroke s : strokes) {
             if (!merged.isEmpty()) {
                 Stroke prev = merged.get(merged.size() - 1);
-                if (s.firstMs - prev.lastMs <= 1500L
-                        && prev.lastVisited().containsAll(s.lastVisited())) {
+                boolean sameSlot = s.slot >= 0 && s.slot == prev.slot;
+                boolean contains = prev.lastVisited().containsAll(s.lastVisited());
+                if (s.firstMs - prev.lastMs <= 1200L && (sameSlot || contains)) {
                     prev.frames.addAll(s.frames);
                     prev.lastMs = s.lastMs;
                     continue;
@@ -145,19 +151,34 @@ public final class StrokeCheck {
             System.out.printf("  #%d  帧%d 最完整帧=%s edges=%d  识别=%s  slot=%d%n",
                     i + 1, s.frames.size(), s.best().name, s.best().edges,
                     s.best().glyph == null ? "?" : s.best().glyph, s.best().slot);
+            if (s.best().glyph == null) {
+                // 诊断：找出边集最接近的画符，看差在哪（漏边？多边？）
+                int[] diff = nearestDiff(table, s.best().edgeSet);
+                if (diff != null) {
+                    System.out.printf("       最近似=%s  缺%d 多%d  提取=%s%n",
+                            nameOf(table, diff[0]), diff[1], diff[2], s.best().edgeSet);
+                }
+            }
         }
 
-        // ---- 2) 按大间隔切「一局 hack」----
+        // ---- 2) 切「一局 hack」：槽位回退（3→0）或长时间空档 ----
         List<List<Stroke>> hacks = new ArrayList<>();
         List<Stroke> hack = null;
         long last = 0;
+        int lastSlotInHack = -1;
         for (Stroke s : strokes) {
-            if (hack == null || s.firstMs - last > HACK_GAP_MS) {
+            boolean newHack = hack == null || s.firstMs - last > HACK_GAP_MS
+                    || (s.slot >= 0 && lastSlotInHack >= 0 && s.slot < lastSlotInHack);
+            if (newHack) {
                 hack = new ArrayList<>();
                 hacks.add(hack);
+                lastSlotInHack = -1;
             }
             hack.add(s);
             last = s.lastMs;
+            if (s.slot >= 0) {
+                lastSlotInHack = s.slot;
+            }
         }
         System.out.println();
         System.out.println("切出 " + hacks.size() + " 局 hack：");
@@ -235,8 +256,48 @@ public final class StrokeCheck {
         String glyph;
         int edges;
         Set<Integer> visited = new LinkedHashSet<>();
+        /** 提取到的无向边（"a-b"）。 */
+        Set<String> edgeSet = new LinkedHashSet<>();
         /** 顶部序列里被金色高亮的那一格（0 起）；-1 = 没检测到。 */
         int slot = -1;
+    }
+
+    /** 与题库里哪个画符的边集最接近：返回 {序号, 缺几条, 多几条}。 */
+    private static int[] nearestDiff(GlyphTable table, Set<String> edges) {
+        if (edges == null || edges.isEmpty()) {
+            return null;
+        }
+        int bestIdx = -1;
+        int bestMissing = Integer.MAX_VALUE;
+        int bestExtra = 0;
+        int idx = 0;
+        for (String name : table.names()) {
+            Set<String> target = GlyphGrid.normalize(table.edgesOf(name));
+            int missing = 0;
+            for (String e : target) {
+                if (!edges.contains(e)) {
+                    missing++;
+                }
+            }
+            int extra = 0;
+            for (String e : GlyphGrid.normalize(edges)) {
+                if (!target.contains(e)) {
+                    extra++;
+                }
+            }
+            if (missing < bestMissing || (missing == bestMissing && extra < bestExtra)) {
+                bestMissing = missing;
+                bestExtra = extra;
+                bestIdx = idx;
+            }
+            idx++;
+        }
+        return bestIdx < 0 ? null : new int[]{bestIdx, bestMissing, bestExtra};
+    }
+
+    private static String nameOf(GlyphTable table, int idx) {
+        List<String> names = table.names();
+        return idx >= 0 && idx < names.size() ? names.get(idx) : "?";
     }
 
 

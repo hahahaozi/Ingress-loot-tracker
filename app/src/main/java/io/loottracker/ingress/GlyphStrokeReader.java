@@ -64,6 +64,19 @@ public final class GlyphStrokeReader {
      */
     public static Result read(int[] argb, int width, int height,
                               GlyphDetector.Layout layout, GlyphTable table) {
+        return read(argb, width, height, layout, table, FILLED_LUM, EDGE_LUM, EDGE_COVERAGE);
+    }
+
+    /**
+     * 带阈值的重载（用于阈值扫描调参）。
+     *
+     * @param filledLum 判定节点被填实的中心亮度
+     * @param edgeLum   判定边上有点亮的亮度
+     * @param coverage  一条边算画过所需的最低覆盖比例
+     */
+    public static Result read(int[] argb, int width, int height,
+                              GlyphDetector.Layout layout, GlyphTable table,
+                              int filledLum, int edgeLum, double coverage) {
         Result r = new Result();
         if (argb == null || layout == null || width <= 0 || height <= 0) {
             r.detail = "缺参数";
@@ -78,7 +91,7 @@ public final class GlyphStrokeReader {
         for (int node = 0; node < GlyphGrid.NODE_COUNT; node++) {
             double ex = layout.cx + (GlyphGrid.POS[node][0] - 0.5) * layout.sizeX;
             double ey = layout.cy + GlyphGrid.POS[node][1] * layout.sizeY;
-            if (maxLumNear(argb, width, height, ex * sx, ey * sy, radius) >= FILLED_LUM) {
+            if (maxLumNear(argb, width, height, ex * sx, ey * sy, radius) >= filledLum) {
                 r.visited.add(node);
             }
         }
@@ -88,6 +101,7 @@ public final class GlyphStrokeReader {
         }
 
         // 2) 哪些边被画过：沿两节点连线采样亮度
+        java.util.Map<String, Double> covByPair = new java.util.LinkedHashMap<>();
         Integer[] nodes = r.visited.toArray(new Integer[0]);
         for (int i = 0; i < nodes.length; i++) {
             for (int j = i + 1; j < nodes.length; j++) {
@@ -97,9 +111,11 @@ public final class GlyphStrokeReader {
                 double ay = (layout.cy + GlyphGrid.POS[a][1] * layout.sizeY) * sy;
                 double bx = (layout.cx + (GlyphGrid.POS[b][0] - 0.5) * layout.sizeX) * sx;
                 double by = (layout.cy + GlyphGrid.POS[b][1] * layout.sizeY) * sy;
-                double cov = coverage(argb, width, height, ax, ay, bx, by, radius);
-                if (cov >= EDGE_COVERAGE) {
-                    r.edges.add(Math.min(a, b) + "-" + Math.max(a, b));
+                double cov = coverage(argb, width, height, ax, ay, bx, by, radius, edgeLum);
+                String key = Math.min(a, b) + "-" + Math.max(a, b);
+                covByPair.put(key, cov);
+                if (cov >= coverage) {
+                    r.edges.add(key);
                     r.edgeCandidates++;
                 }
             }
@@ -109,9 +125,67 @@ public final class GlyphStrokeReader {
             return r;
         }
         if (table != null) {
+            // 先按「无向边集完全一致」查表（最严格）
             r.name = table.match(r.edges);
+            if (r.name == null) {
+                // 退回「用题库做先验」：节点集合相同、且它要求的每条边都足够亮
+                r.name = matchByCoverage(table, r.visited, covByPair);
+                if (r.name != null) {
+                    r.detail = "按覆盖度先验匹配";
+                }
+            }
         }
         return r;
+    }
+
+    /**
+     * 用题库做先验的匹配。
+     *
+     * <p>实测笔画提取会**漏一条边**（辉光局部变暗）或**多几条边**（笔画靠近别的节点，
+     * 那段连线也亮）。此时精确边集对不上；但题库里「节点集合相同」的候选通常很少，
+     * 只要它要求的每条边都足够亮，就能定下来。</p>
+     */
+    private static String matchByCoverage(GlyphTable table, Set<Integer> visited,
+                                          java.util.Map<String, Double> covByPair) {
+        String best = null;
+        double bestMin = -1;
+        for (String name : table.names()) {
+            Set<String> want = GlyphGrid.normalize(table.edgesOf(name));
+            if (want.isEmpty()) {
+                continue;
+            }
+            Set<Integer> nodeSet = new java.util.LinkedHashSet<>();
+            for (String e : want) {
+                String[] parts = e.split("-");
+                if (parts.length != 2) {
+                    continue;
+                }
+                try {
+                    nodeSet.add(Integer.parseInt(parts[0]));
+                    nodeSet.add(Integer.parseInt(parts[1]));
+                } catch (NumberFormatException ignored) {
+                    // 跳过异常边
+                }
+            }
+            if (!nodeSet.equals(visited)) {
+                continue;
+            }
+            double min = 1.0;
+            boolean ok = true;
+            for (String e : want) {
+                Double c = covByPair.get(e);
+                if (c == null) {
+                    ok = false;
+                    break;
+                }
+                min = Math.min(min, c);
+            }
+            if (ok && min > bestMin) {
+                bestMin = min;
+                best = name;
+            }
+        }
+        return bestMin >= 0.55 ? best : null;
     }
 
     /**
@@ -135,6 +209,8 @@ public final class GlyphStrokeReader {
         int goldCount = 0;
         int whiteMinX = Integer.MAX_VALUE;
         int whiteMaxX = -1;
+        int goldMinX = Integer.MAX_VALUE;
+        int goldMaxX = -1;
         for (int y = y0; y < y1; y++) {
             int row = y * width;
             for (int x = 0; x < width; x++) {
@@ -153,24 +229,31 @@ public final class GlyphStrokeReader {
                 if (r > 150 && g > 100 && b < 120 && r - b > 60) {
                     goldSumX += x;
                     goldCount++;
+                    goldMinX = Math.min(goldMinX, x);
+                    goldMaxX = Math.max(goldMaxX, x);
                 }
             }
         }
-        if (goldCount < 40 || whiteMaxX <= whiteMinX) {
+        if (goldCount < 40 || goldMaxX < 0) {
             return -1;
         }
-        double cx = (double) goldSumX / goldCount;
-        double span = whiteMaxX - whiteMinX;
+        // 关键：高亮那一格会从白色变成金色，白色包围盒因此缩水 ——
+        // 必须用「白 ∪ 金」的联合包围盒来定位四个格子的整体范围
+        // （实测 103333_604：白只剩 247–814、金在 849–1019，单用白会把 slot 算成 4）。
+        int minX = Math.min(whiteMaxX < 0 ? goldMinX : whiteMinX, goldMinX);
+        int maxX = Math.max(whiteMaxX < 0 ? goldMaxX : whiteMaxX, goldMaxX);
+        double span = maxX - minX;
         if (span <= 0) {
             return -1;
         }
-        int slot = (int) Math.floor(4 * (cx - whiteMinX) / span);
+        double cx = (double) goldSumX / goldCount;
+        int slot = (int) Math.floor(4 * (cx - minX) / span);
         return Math.max(0, Math.min(3, slot));
     }
 
     /** 沿线段（去掉两端节点圈内的部分）统计「亮点」比例。 */
     private static double coverage(int[] argb, int width, int height,
-                                   double x1, double y1, double x2, double y2, int radius) {
+                                   double x1, double y1, double x2, double y2, int radius, int edgeLum) {
         int samples = 24;
         int lit = 0;
         int total = 0;
@@ -179,7 +262,7 @@ public final class GlyphStrokeReader {
             double x = x1 + (x2 - x1) * t;
             double y = y1 + (y2 - y1) * t;
             total++;
-            if (maxLumNear(argb, width, height, x, y, radius) >= EDGE_LUM) {
+            if (maxLumNear(argb, width, height, x, y, radius) >= edgeLum) {
                 lit++;
             }
         }
