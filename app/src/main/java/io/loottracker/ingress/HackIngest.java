@@ -204,24 +204,24 @@ public final class HackIngest {
             if (r.failed) {
                 continue;
             }
-            // M3-3：命令频道（出现时机在画符之前，60 s 内最近的一条）
-            CommandLog.Entry cmd = cmdLog.nearest(r.startedAtMs, 60_000L);
+            // M3-3：命令频道。两类可以**并存**、同类**最后一条生效**（ADR-042）。
+            CommandLog.Resolution cmd = cmdLog.resolve(r.startedAtMs, 60_000L);
             if (r.kind == HackRecord.Kind.DROP) {
                 r.speedCommandStatus = "notApplicable";
                 r.keyCommandStatus = "notApplicable";
-            } else if (cmd == null) {
-                r.speedCommandStatus = "noCommandObserved";
-                r.keyCommandStatus = "noCommandObserved";
-            } else if (cmd.kind == CommandVocab.Kind.UNKNOWN) {
-                r.speedCommandStatus = "unresolved";
-                r.keyCommandStatus = "unresolved";
             } else {
-                String key = CommandVocab.keyCommand(cmd.kind);
-                String spd = CommandVocab.speedCommand(cmd.kind);
-                r.keyCommand = key;
-                r.speedCommand = spd;
-                r.keyCommandStatus = key.isEmpty() ? "noCommandObserved" : "confirmed";
-                r.speedCommandStatus = spd.isEmpty() ? "noCommandObserved" : "confirmed";
+                if (cmd.key != null) {
+                    r.keyCommand = CommandVocab.keyCommand(cmd.key.kind);
+                    r.keyCommandStatus = r.keyCommand.isEmpty() ? "unresolved" : "confirmed";
+                } else {
+                    r.keyCommandStatus = cmd.sawUnresolved ? "unresolved" : "noCommandObserved";
+                }
+                if (cmd.speed != null) {
+                    r.speedCommand = CommandVocab.speedCommand(cmd.speed.kind);
+                    r.speedCommandStatus = r.speedCommand.isEmpty() ? "unresolved" : "confirmed";
+                } else {
+                    r.speedCommandStatus = cmd.sawUnresolved ? "unresolved" : "noCommandObserved";
+                }
             }
             int level = ctx.portalLevelFor(r.startedAtMs);
             if (level > 0) {

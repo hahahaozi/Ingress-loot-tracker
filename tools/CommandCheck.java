@@ -82,9 +82,27 @@ public final class CommandCheck {
 
             CommandLog log = CommandLog.load(f);
             check("时间线读写 2 条", log.entries.size(), 2);
-            CommandLog.Entry near = log.nearest(1_520_000L, 60_000L);
-            check("就近匹配取到 simple", near == null ? null : near.kind.name(), "SIMPLE");
             check("窗口外返回 null", log.nearest(9_000_000L, 60_000L) == null, true);
+
+            // 8) 两类并存 + 同类最后一条生效（所有者 2026-11-03 口径）
+            final long t0 = 2_000_000L;
+            add(log, t0, CommandVocab.Kind.MORE);              // 钥匙类：更多 key
+            add(log, t0 + 500L, CommandVocab.Kind.SIMPLE);     // 速度类：glyph 变慢
+            CommandLog.Resolution both = log.resolve(t0 + 1_000L, 60_000L);
+            check("两类并存：钥匙=more", both.key == null ? null : both.key.kind.name(), "MORE");
+            check("两类并存：速度=simple", both.speed == null ? null : both.speed.kind.name(), "SIMPLE");
+
+            // 先测「改钥匙但速度类沿用」——此时还没画 complex
+            add(log, t0 + 1_500L, CommandVocab.Kind.LESS);     // 钥匙类改口：less 覆盖 more
+            CommandLog.Resolution last = log.resolve(t0 + 2_000L, 60_000L);
+            check("同类最后一条生效：钥匙=less", last.key == null ? null : last.key.kind.name(), "LESS");
+            check("改钥匙不影响速度类", last.speed == null ? null : last.speed.kind.name(), "SIMPLE");
+
+            add(log, t0 + 3_500L, CommandVocab.Kind.COMPLEX);  // 速度类改口
+            CommandLog.Resolution last2 = log.resolve(t0 + 4_000L, 60_000L);
+            check("速度类最后一条生效：complex", last2.speed == null ? null : last2.speed.kind.name(), "COMPLEX");
+            check("钥匙仍是 less", last2.key == null ? null : last2.key.kind.name(), "LESS");
+            check("超窗后速度类消失", log.resolve(t0 + 200_000L, 60_000L).speed == null, true);
             f.delete();
         } catch (Exception e) {
             System.out.println("  FAIL 时间线文件测试异常：" + e);
@@ -93,6 +111,14 @@ public final class CommandCheck {
 
         System.out.println(bad == 0 ? "CommandCheck: PASS" : "CommandCheck: FAIL " + bad);
         System.exit(bad == 0 ? 0 : 1);
+    }
+
+    private static void add(CommandLog log, long ts, CommandVocab.Kind kind) {
+        CommandLog.Entry e = new CommandLog.Entry();
+        e.tsMs = ts;
+        e.kind = kind;
+        e.status = "confirmed";
+        log.entries.add(e);
     }
 
     private static void check(String name, Object actual, Object want) {

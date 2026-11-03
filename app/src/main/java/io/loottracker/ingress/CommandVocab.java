@@ -124,6 +124,16 @@ public final class CommandVocab {
         return best;
     }
 
+    /** 钥匙类命令（more / less，互斥）。 */
+    public static boolean isKeyClass(Kind k) {
+        return k == Kind.MORE || k == Kind.LESS;
+    }
+
+    /** 速度类命令（simple / complex，互斥）。 */
+    public static boolean isSpeedClass(Kind k) {
+        return k == Kind.SIMPLE || k == Kind.COMPLEX;
+    }
+
     /** 词 → {@code key_command} 列的值（不是钥匙类命令就返回空串）。 */
     public static String keyCommand(Kind k) {
         switch (k) {

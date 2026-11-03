@@ -45,8 +45,53 @@ public final class CommandLog {
     }
 
     /**
+     * 一次 hack 解析出来的两个命令（钥匙类 + 速度类，**可以并存**）。
+     *
+     * <p>所有者 2026-11-03 的口径：
+     * <ul>
+     *   <li>{@code more} 与 {@code less} **互斥**，{@code simple} 与 {@code complex} **互斥**；</li>
+     *   <li>同一类里**最后出现的那个生效**（先画 more 再画 less → less）；</li>
+     *   <li>{@code more/less}（钥匙类）与 {@code simple/complex}（速度类）**并存**：
+     *       可以两个都有，也可以只有一个。</li>
+     * </ul>
+     */
+    public static final class Resolution {
+        /** 钥匙类里最后一条（more/less）。 */
+        public Entry key;
+        /** 速度类里最后一条（simple/complex）。 */
+        public Entry speed;
+        /** 窗口里是否出现过「看到了但没归类出来」的笔迹。 */
+        public boolean sawUnresolved;
+    }
+
+    /** 按「两类各自取最后一条」解析这次 hack 生效的命令。 */
+    public Resolution resolve(long hackStartMs, long lookBackMs) {
+        Resolution r = new Resolution();
+        long from = hackStartMs - Math.max(1_000L, lookBackMs);
+        for (Entry e : entries) {
+            if (e.tsMs > hackStartMs + 2_000L || e.tsMs < from) {
+                continue;
+            }
+            if (e.kind == CommandVocab.Kind.UNKNOWN) {
+                r.sawUnresolved = true;
+                continue;
+            }
+            if (CommandVocab.isKeyClass(e.kind)) {
+                if (r.key == null || e.tsMs > r.key.tsMs) {
+                    r.key = e;
+                }
+            } else if (CommandVocab.isSpeedClass(e.kind)) {
+                if (r.speed == null || e.tsMs > r.speed.tsMs) {
+                    r.speed = e;
+                }
+            }
+        }
+        return r;
+    }
+
+    /**
      * 取「这次 hack 用的命令」：时间不晚于 {@code hackStartMs} 且在其前 {@code lookBackMs} 内、
-     * 离 hack 最近的那一条。
+     * 离 hack 最近的那一条（旧接口，保留给单条查询）。
      */
     public Entry nearest(long hackStartMs, long lookBackMs) {
         Entry best = null;
