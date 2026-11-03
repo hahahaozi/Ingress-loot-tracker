@@ -232,12 +232,22 @@ public class CaptureService extends Service {
     /** 门等级探测间隔（毫秒）：门界面会停留几秒，2 s 足够。 */
     private static final long PORTAL_PROBE_INTERVAL_MS = 2000L;
     private long lastPanelProbeMs;
+    /** 最近一次面板命中的时刻（安静收工判定用）。 */
+    private long lastPanelHitMs;
+    /** 最近一次结果页探测的时刻。 */
+    private long lastResultProbeMs;
     /** 符阵消失多久算「画完了」（毫秒）。 */
     private static final long GLYPH_GONE_MS = 3000L;
     /** 面板监视的探测间隔（毫秒）。 */
     private static final long PANEL_PROBE_INTERVAL_MS = 1000L;
     /** 面板监视最长持续多久（毫秒），超时回待机。 */
     private static final long PANEL_WATCH_TIMEOUT_MS = 45000L;
+    /** 已经抓到面板后，安静多久才认为「面板都过去了」并收工（毫秒）。 */
+    private static final long PANEL_QUIET_FINISH_MS = 6000L;
+    /** 符阵最后一次被看到后多久开始探测结果页（毫秒）。结果页在符阵结束后 0~1 s 就出现。 */
+    private static final long RESULT_PROBE_AFTER_GLYPH_MS = 800L;
+    /** 结果页探测间隔（毫秒，符阵阶段内）。 */
+    private static final long RESULT_PROBE_INTERVAL_MS = 1500L;
     /** 待机状态的取帧间隔（毫秒）：只做符阵检测，省电省内存。 */
     private static final long IDLE_INTERVAL_MS = 1000L;
 
@@ -1193,8 +1203,12 @@ public class CaptureService extends Service {
                 if (isPanel) {
                     panelHit(r.text);
                 } else if (panelHits > 0) {
-                    // 面板消失：把已抓到的帧入库收工
-                    finishPanelCapture();
+                    // 面板之间的空档是**正常现象**（原始掉落面板 → 奖励面板中间可能隔几秒）。
+                    // 早前这里是「下一次探测没命中就收工」，实测 11:46 那次只抓到 1 帧就结束，
+                    // 结果 0 条入库。改成「安静 PANEL_QUIET_FINISH_MS 才收工」。
+                    if (nowMs - lastPanelHitMs >= PANEL_QUIET_FINISH_MS) {
+                        finishPanelCapture();
+                    }
                 }
             }
 
@@ -1214,6 +1228,7 @@ public class CaptureService extends Service {
      */
     private void panelHit(final String text) {
         panelHits++;
+        lastPanelHitMs = SystemClock.elapsedRealtime();
         appendEvent("panel hit #" + panelHits);
         final boolean last = panelHits >= 3;
         if (last) {
@@ -1566,6 +1581,15 @@ public class CaptureService extends Service {
             maybeAutoRecord(buffer, width, height, rowStride, pixelStride, nowMs);
             if (stage == Stage.PANEL_WATCH && !recording) {
                 panelWatchTick(nowMs);
+            } else if (stage == Stage.GLYPH) {
+                // 结果页在符阵结束后 0~1 s 出现，但「符阵消失」要等 GLYPH_GONE_MS(3.4 s) 才判定，
+                // 那时结果页常常已经翻过去了（实测 11:46 那次 results 为空）。
+                // 所以录制期间只要 800 ms 没再看到符阵，就先开始探结果页（小 ROI，1.5 s 一次）。
+                if (lastGlyphSeenMs > 0 && nowMs - lastGlyphSeenMs >= RESULT_PROBE_AFTER_GLYPH_MS
+                        && nowMs - lastResultProbeMs >= RESULT_PROBE_INTERVAL_MS) {
+                    lastResultProbeMs = nowMs;
+                    probeResultPage(nowMs);
+                }
             } else if (stage == Stage.IDLE) {
                 // 门等级探测（M3-2）：门界面出现在「画符之前」，所以只能在待机阶段抓。
                 // 坑（2026-11-03）：这个方法早前**没有任何调用点**，是死代码，
