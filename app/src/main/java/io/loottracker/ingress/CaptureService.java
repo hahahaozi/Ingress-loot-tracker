@@ -242,6 +242,8 @@ public class CaptureService extends Service {
     }
     /** 关键窗口的采样间隔（毫秒）。 */
     private static final long KEYWINDOW_INTERVAL_MS = 100L;
+    /** 符阵最后一次被看到后多久算「刚画完」，立刻打开关键窗口（毫秒）。 */
+    private static final long GLYPH_BURST_AFTER_MS = 350L;
     /** 关键窗口默认持续多久（毫秒）。 */
     private static final long BURST_SPAN_MS = 4000L;
     /** 环形缓冲保留时长 / 上限。 */
@@ -703,6 +705,12 @@ public class CaptureService extends Service {
                 Log.i(TAG, "auto-record START " + res);
                 appendEvent("auto-record START " + res);
             }
+        } else if (recording && lastGlyphSeenMs > 0
+                && nowMs - lastGlyphSeenMs > GLYPH_BURST_AFTER_MS
+                && burstUntilMs <= nowMs) {
+            // 符阵刚消失（还没到 3.4 s 的判定线）：结算页/奖励页就在这 0~1 s 出现，
+            // 所以先开「关键窗口」把采样压到 100 ms，别等 PANEL_WATCH。
+            burstUntilMs = nowMs + BURST_SPAN_MS;
         } else if (recording && autoRecordActive
                 && lastGlyphSeenMs > 0 && nowMs - lastGlyphSeenMs > GLYPH_GONE_MS) {
             // 符阵消失 → 立刻停录并转入面板监视（不再固定多录 25 s 再把整段全屏 OCR）
