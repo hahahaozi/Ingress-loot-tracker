@@ -196,7 +196,9 @@ public final class HackIngest {
             return;
         }
         for (HackRecord r : records) {
-            if (r.kind != HackRecord.Kind.HACK || r.failed) {
+            // DROP（录制从中间开始、没抓到原始面板）同样要挂门等级/结果页：
+            // 实测 13:34 那次只有「奖励物品」卡片，被归成 DROP，结果页 10%/0% 就白白丢掉了。
+            if (r.failed) {
                 continue;
             }
             int level = ctx.portalLevelFor(r.startedAtMs);
@@ -206,7 +208,9 @@ public final class HackIngest {
                 r.portalLevelConfidence = "1.0";
                 r.portalLevelSource = "portalScreen";
             }
-            HackContext.ResultPage rp = ctx.resultFor(r.startedAtMs, r.closedAtMs);
+            // DROP 记录的时间基准是「面板出现」，结果页比它早 5~10 s，前视窗要放宽
+            long lookBack = r.kind == HackRecord.Kind.DROP ? 60_000L : 2_000L;
+            HackContext.ResultPage rp = ctx.resultFor(r.startedAtMs, r.closedAtMs, lookBack);
             if (rp != null) {
                 if (rp.state != null && !rp.state.isEmpty()) {
                     r.hackState = rp.state;

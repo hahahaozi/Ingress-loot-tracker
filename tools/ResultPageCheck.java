@@ -69,6 +69,14 @@ public final class ResultPageCheck {
         check("未读到速度奖励 → 空", "".equals(unknownRec.glyphStatus()), "[" + unknownRec.glyphStatus() + "]");
 
         check("识别结果页标题", ResultPageReader.isResultPage("符文入侵完成\n入侵奖励: 120%"), "ok");
+        // 真机 2026-11-03 13:34 抓到的原文（速度被读成「遠度」）
+        String realRoi = "[roi5] 入侵奖励:\n10%\n遠度奖励:\n0%";
+        check("真机结果页（遠度误读）能识别", ResultPageReader.isResultPage(realRoi), "ok");
+        int[] b6 = ResultPageReader.parseBonuses(realRoi);
+        check("真机结果页数值 10/0", b6[0] == 10 && b6[1] == 0, b6[0] + "/" + b6[1]);
+        String dots = "[roi5] 入侵奖笑励:\n|00●\n遠度奖励:";
+        int[] b7 = ResultPageReader.parseBonuses(dots);
+        check("动画帧（只有点点）取不到数字", b7[0] < 0 || b7[1] < 0, b7[0] + "/" + b7[1]);
         check("普通面板不算结果页", !ResultPageReader.isResultPage("小区凉亭\nL7 x1 XMP 能量炮"), "ok");
 
         check("门等级 '4' → 4", ResultPageReader.parsePortalLevel("4") == 4, "ok");

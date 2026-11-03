@@ -102,12 +102,26 @@ public final class HackContext {
      * @return 没有返回 null
      */
     public ResultPage resultFor(long hackStartMs, long hackClosedMs) {
-        long from = hackStartMs - 2_000L;
+        return resultFor(hackStartMs, hackClosedMs, 2_000L);
+    }
+
+    /**
+     * 同上，但可以指定「往前看多久」。
+     *
+     * <p>为什么需要：{@code DROP} 记录（录制从中间开始、没抓到原始面板）的 startedAtMs 是**面板出现时刻**，
+     * 而结果页在它之前 5~10 s 就出现了。实测 13:34 那次：结果页 13:34:33、面板命中 13:34:41，
+     * 用默认的 2 s 前视窗永远匹配不到。DROP 记录改用 60 s 前视窗。</p>
+     */
+    public ResultPage resultFor(long hackStartMs, long hackClosedMs, long lookBackMs) {
+        long from = hackStartMs - Math.max(2_000L, lookBackMs);
         long to = (hackClosedMs > 0 ? hackClosedMs : hackStartMs) + RESULT_MAX_LAG_MS;
+        // 取窗口内**最晚**的那一条：结果页的百分比是**数字滚动动画**
+        // （实测同一张卡 12:39:41 三颗点 → 12:39:43 才 86%，13:34 是先 10% 再 30%），
+        // 早的帧读到的是中间值。取最晚 = 最终值。
         ResultPage best = null;
         for (ResultPage r : results) {
             if (r.tsMs >= from && r.tsMs <= to) {
-                if (best == null || Math.abs(r.tsMs - hackStartMs) < Math.abs(best.tsMs - hackStartMs)) {
+                if (best == null || r.tsMs > best.tsMs) {
                     best = r;
                 }
             }

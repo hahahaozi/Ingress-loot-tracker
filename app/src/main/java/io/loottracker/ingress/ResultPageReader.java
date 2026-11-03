@@ -19,10 +19,12 @@ public final class ResultPageReader {
     private static final int SLOT_MIN_AREA = 12;
     private static final int SLOT_MIN_WIDTH = 6;
 
+    // 标签容错：真机 OCR 把「速度」读成过「遠度」（frame_20261103_133433_833），
+    // 「奖励」也常被读成「奖笑励」「三励」。所以标签只锚「奖励」二字，中间允许杂字。
     private static final Pattern P_HACKING =
-            Pattern.compile("入侵奖励[^0-9]{0,6}(\\d{1,3})\\s*%");
+            Pattern.compile("入侵[^0-9%]{0,6}奖励[^0-9]{0,8}(\\d{1,3})\\s*%");
     private static final Pattern P_SPEED =
-            Pattern.compile("速度奖励[^0-9]{0,6}(\\d{1,3})\\s*%");
+            Pattern.compile("(?:速度|遠度|支度|遼度|速渡)[^0-9]{0,6}奖励[^0-9]{0,8}(\\d{1,3})\\s*%");
     /** 兜底：只有两个百分号时按出现顺序取。 */
     private static final Pattern P_PERCENT = Pattern.compile("(\\d{1,3})\\s*%");
     private static final Pattern P_LEVEL = Pattern.compile("^\\s*(\\d{1,2})\\s*$");
@@ -145,6 +147,7 @@ public final class ResultPageReader {
         if (text == null || text.isEmpty()) {
             return out;
         }
+        text = normalizeLabels(text);
         Matcher mh = P_HACKING.matcher(text);
         if (mh.find()) {
             out[0] = clampPercent(mh.group(1));
@@ -172,8 +175,24 @@ public final class ResultPageReader {
 
     /** 结果页是否出现（用标题或「入侵奖励/速度奖励」判据）。 */
     public static boolean isResultPage(String text) {
-        return text != null && (text.contains("符文入侵完成")
-                || (text.contains("入侵奖励") && text.contains("速度奖励")));
+        if (text == null) {
+            return false;
+        }
+        String t = normalizeLabels(text);
+        if (t.contains("符文入侵完成") || t.contains("FUTURE")) {
+            return true;
+        }
+        // 标签成对出现，或者「入侵奖励」+ 任意一个百分数（速度奖励那行可能被切掉/读错）
+        boolean hasInvasion = t.contains("入侵") && t.contains("奖励");
+        boolean hasSpeed = t.contains("速度奖励") || t.contains("遠度奖励") || t.contains("支度奖励");
+        boolean hasPercent = t.contains("%");
+        return (hasInvasion && hasSpeed) || (hasInvasion && hasPercent);
+    }
+
+    /** 把常见的 OCR 误读统一掉（速度/遠度、奖励/奖笑励…）。 */
+    private static String normalizeLabels(String s) {
+        return s.replace("遠度", "速度").replace("支度", "速度").replace("遼度", "速度")
+                .replace("速渡", "速度").replace("奖笑励", "奖励").replace("奖肋", "奖励");
     }
 
     /**
