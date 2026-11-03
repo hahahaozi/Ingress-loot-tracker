@@ -436,6 +436,9 @@ public class OverlayHudService extends Service {
                     if (r.mode == PanelParser.HackMode.DRONE) {
                         sb.append(" 无人机");
                     }
+                    if (r.speedBonus == 0) {
+                        sb.append(" 符✗");
+                    }
                     sb.append('\n');
                 }
             }

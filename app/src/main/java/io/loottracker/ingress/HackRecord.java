@@ -131,6 +131,10 @@ public final class HackRecord {
                 sb.append(" 无人机");
             }
             sb.append(" 原").append(baseQuantity()).append("/奖").append(bonusQuantity());
+            if (speedBonus == 0) {
+                // 速度奖励 0% ⇒ 画符没画完整/画错（hack 成功、glyph 失败）
+                sb.append(" 符✗");
+            }
         }
         return sb.toString();
     }
@@ -142,10 +146,25 @@ public final class HackRecord {
             .append("\",\n  \"hack_glyph_count\": ").append(hackGlyphCount)
             .append(",\n  \"hacking_bonus\": ").append(hackingBonus)
             .append(",\n  \"speed_bonus\": ").append(speedBonus)
+            .append(",\n  \"glyph_status\": \"").append(glyphStatus()).append('"')
             .append(",\n  \"portal_level_low\": ").append(portalLevelLow)
             .append(",\n  \"portal_level_high\": ").append(portalLevelHigh)
             .append(",\n  \"portal_level_source\": \"").append(portalLevelSource).append("\"");
         return toJsonInner(meta.toString());
+    }
+
+    /**
+     * 画符质量（派生，不入库）：速度奖励 0% ⇒ {@code missed}。
+     *
+     * <p>所有者口径（2026-11-03）：结果页百分比不是固定值，120%/70% 只是样本；
+     * **速度奖励 0% 说明画符没画完整/画错**。所以不用额外识别符格，
+     * 速度奖励本身就是画符的验收信号。</p>
+     */
+    public String glyphStatus() {
+        if (speedBonus < 0) {
+            return "";
+        }
+        return speedBonus == 0 ? "missed" : "ok";
     }
 
     private String toJsonInner(String extra) {

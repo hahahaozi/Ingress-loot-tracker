@@ -1,3 +1,4 @@
+import io.loottracker.ingress.HackRecord;
 import io.loottracker.ingress.ResultPageReader;
 
 import javax.imageio.ImageIO;
@@ -52,6 +53,20 @@ public final class ResultPageCheck {
 
         int[] b3 = ResultPageReader.parseBonuses("正在接收符文序列...");
         check("无百分比时返回 -1/-1", b3[0] == -1 && b3[1] == -1, b3[0] + "/" + b3[1]);
+
+        // 百分比不是固定值（120%/70% 只是样本）；速度奖励 0% = 画符没画完整/画错
+        int[] b4 = ResultPageReader.parseBonuses("入侵奖励:\n110%\n速度奖励:\n0%");
+        check("非固定值 110/0 能解析", b4[0] == 110 && b4[1] == 0, b4[0] + "/" + b4[1]);
+        int[] b5 = ResultPageReader.parseBonuses("入侵奖励:\n100%\n速度奖励:\n150%");
+        check("速度奖励可超过 100%", b5[0] == 100 && b5[1] == 150, b5[0] + "/" + b5[1]);
+        HackRecord missRec = new HackRecord();
+        missRec.speedBonus = 0;
+        check("速度奖励 0% → 画符 missed", "missed".equals(missRec.glyphStatus()), missRec.glyphStatus());
+        HackRecord okRec = new HackRecord();
+        okRec.speedBonus = 72;
+        check("速度奖励 72% → 画符 ok", "ok".equals(okRec.glyphStatus()), okRec.glyphStatus());
+        HackRecord unknownRec = new HackRecord();
+        check("未读到速度奖励 → 空", "".equals(unknownRec.glyphStatus()), "[" + unknownRec.glyphStatus() + "]");
 
         check("识别结果页标题", ResultPageReader.isResultPage("符文入侵完成\n入侵奖励: 120%"), "ok");
         check("普通面板不算结果页", !ResultPageReader.isResultPage("小区凉亭\nL7 x1 XMP 能量炮"), "ok");

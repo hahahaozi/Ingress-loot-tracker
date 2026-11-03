@@ -1128,7 +1128,14 @@ public class CaptureService extends Service {
                 rp.speedBonus = bonuses[1];
                 hackContext.addResult(rp);
                 saveHackContext();
-                appendEvent("result page hacking=" + bonuses[0] + " speed=" + bonuses[1]);
+                // 百分比不是固定值（120%/70% 只是样本）。实测规则（所有者 2026-11-03）：
+                // **速度奖励 0% ⇒ 画符没画完整/画错**——hack 成功但 glyph 失败。
+                // 所以 speed 就是现成的「画符质量」信号，不用额外识别符格。
+                final String glyph = bonuses[1] == 0 ? "MISS"
+                        : bonuses[1] < 0 ? "UNKNOWN" : "OK";
+                appendEvent("result page hacking=" + bonuses[0] + " speed=" + bonuses[1]
+                        + " glyph=" + glyph
+                        + ("MISS".equals(glyph) ? "（速度奖励 0% → 画符未完成/有误）" : ""));
             }
 
             @Override
