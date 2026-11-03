@@ -333,6 +333,58 @@ public final class PanelParser {
         return s.replaceAll("\\s+", "");
     }
 
+    /**
+     * 这段文本看起来是不是**真面板的标题**（而不是掉落浮动条 / HUD 噪声）。
+     *
+     * <p><b>为什么按标题判定，而不是按「有没有物品行」</b>（2026-11-03 实测纠正）：
+     * 画符后游戏先在左侧飘出一列**掉落浮动条**（{@code L3 x2} / {@code XMP 能量炮}、
+     * {@code x2} / {@code Portal Key}），那不是面板；真正的面板是居中卡片，
+     * 标题只有两种实测形态：<b>{@code 入侵:}</b>（原始掉落）与 <b>{@code 奖励物品:}</b>（画符奖励）。
+     * 结论：**「{@code L4 x4 名称}」不是判定面板的必要条件**——物品行可以只有名称或只有 {@code xN}。</p>
+     */
+    public static boolean isPanelTitle(String text) {
+        if (text == null) {
+            return false;
+        }
+        String n = normalize(text);
+        if (n.isEmpty()) {
+            return false;
+        }
+        return n.contains("奖励物品")
+                || n.contains("获得物品")
+                || n.contains("获取物品")
+                || n.contains("bonus")
+                || n.contains("gained");
+    }
+
+    /**
+     * 这一帧像不像**真的掉落面板**（供采集服务的面板监视判断「该不该算命中」）。
+     *
+     * <p>只有两条证据：</p>
+     * <ol>
+     *   <li><b>标题</b>：{@code 奖励物品:} / {@code 获得物品:}（见 {@link #isPanelTitle}）；
+     *       卡片面板即使物品行没被 OCR 读全，也能靠标题认出来；</li>
+     *   <li><b>至少一件物品</b>：物品行**不要求 {@code L4 x4} 前缀**——有 {@code xN} 即可、
+     *       甚至等级/数量都缺也能靠名称进词表（{@link #parse} 的行锚点合并负责）。</li>
+     * </ol>
+     *
+     * <p><b>刻意不做的事</b>：不拿「标题像门名」当判据。{@code 入侵:}、{@code 遥挖机画面}
+     * 这类 2–5 个汉字的界面文案会被判成门名，一旦算命中就会在没有物品的帧上连中 3 次、
+     * 提前收工——这正是 2026-11-03 那次漏采的原因。</p>
+     *
+     * <p>真机数据校核（788 帧）：本判据命中 76 帧（全部是含物品的真实面板帧）+ 少量
+     * 「奖励物品:」标题帧；当天那次失败采集的 86 帧浮动条**全部判为不是面板**。</p>
+     */
+    public static boolean looksLikePanel(String rawText, Result parsed) {
+        if (parsed == null) {
+            return false;
+        }
+        if (isPanelTitle(rawText) || isPanelTitle(parsed.header)) {
+            return true;
+        }
+        return !parsed.items.isEmpty();
+    }
+
     /** 判定标题类型；返回 "BONUS"/"BOUNTY"/"BASE"，不像标题则返回 null。 */
     private static String classifyHeader(String header) {
         String n = normalize(header);

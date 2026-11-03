@@ -1166,12 +1166,9 @@ public class CaptureService extends Service {
             public void onDone(ProbeOcr.Result r) {
                 PanelParser.Result parsed = PanelParser.parse(r.text);
                 final String raw = r.text == null ? "" : r.text;
-                // 命中判定**必须有物品行**，不能只看 type：
-                // 实测掉落浮动条（L3 x2 / 名称）会被 classifyHeader 误判成 BASE，
-                // 于是连拍 3 帧「0 物品的空面板」就收工，真正的「奖励物品:」面板还没出现就错过了。
                 final boolean failish = raw.contains("失败") || raw.contains("故障")
                         || raw.contains("冷却") || raw.contains("无法");
-                final boolean isPanel = !parsed.items.isEmpty() || failish;
+                final boolean isPanel = PanelParser.looksLikePanel(raw, parsed) || failish;
                 appendEvent("panel probe type=" + parsed.type + " items=" + parsed.items.size()
                         + " header=" + parsed.header + (isPanel ? " HIT" : ""));
                 if (isPanel) {
