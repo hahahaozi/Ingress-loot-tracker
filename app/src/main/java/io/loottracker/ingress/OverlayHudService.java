@@ -90,6 +90,9 @@ public class OverlayHudService extends Service {
     private static final String PREFS = "loot_hud";
     private static final String KEY_X = "x";
     private static final String KEY_Y = "y";
+    /** 位置版本：2 = 中下偏右（不再压住门界面左上角的等级数字）。 */
+    private static final String KEY_POS_VERSION = "pos_version";
+    private static final int POS_VERSION_CURRENT = 2;
 
     private final Runnable longPressRunnable = new Runnable() {
         @Override
@@ -249,8 +252,25 @@ public class OverlayHudService extends Service {
         params.gravity = Gravity.TOP | Gravity.START;
         android.content.SharedPreferences prefs =
                 getSharedPreferences(PREFS, MODE_PRIVATE);
-        params.x = prefs.getInt(KEY_X, 24);
-        params.y = prefs.getInt(KEY_Y, 200);
+        // 默认位置改到**屏幕中下偏右**（ADR-034）：原来在左上角，正好压住门界面
+        // 那个大号等级数字（x 0~13%、y 4.5~16%），导致 M3-2 的门等级颜色永远读不到——
+        // 录屏拿到的是**叠加后的画面**，HUD 挡住数字 = 我们自己也看不见。
+        // 面板窄带在 y 30~47%，中下偏右不会盖住面板，也不会盖住底部 XM/画符轮。
+        int screenW = getResources().getDisplayMetrics().widthPixels;
+        int screenH = getResources().getDisplayMetrics().heightPixels;
+        final int posVersion = prefs.getInt(KEY_POS_VERSION, 1);
+        int defaultX = Math.max(24, (int) (screenW * 0.46f));
+        int defaultY = (int) (screenH * 0.62f);
+        if (posVersion < POS_VERSION_CURRENT) {
+            // 一次性迁移：老版本把位置存在左上角，会挡住门等级，直接挪到新默认位
+            params.x = defaultX;
+            params.y = defaultY;
+            prefs.edit().putInt(KEY_POS_VERSION, POS_VERSION_CURRENT)
+                    .putInt(KEY_X, params.x).putInt(KEY_Y, params.y).apply();
+        } else {
+            params.x = prefs.getInt(KEY_X, defaultX);
+            params.y = prefs.getInt(KEY_Y, defaultY);
+        }
         layoutParams = params;
 
         card.setOnTouchListener(new View.OnTouchListener() {
@@ -337,6 +357,7 @@ public class OverlayHudService extends Service {
                         getSharedPreferences(PREFS, MODE_PRIVATE).edit()
                                 .putInt(KEY_X, layoutParams.x)
                                 .putInt(KEY_Y, layoutParams.y)
+                                .putInt(KEY_POS_VERSION, POS_VERSION_CURRENT)
                                 .apply();
                     } catch (Throwable t) {
                         Log.w(TAG, "save hud position failed", t);

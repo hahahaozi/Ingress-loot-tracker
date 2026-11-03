@@ -1047,10 +1047,13 @@ public class CaptureService extends Service {
         // 1264×2780 的 int[] 是 14 MB，每 2 s 分一次会让 GC 一直忙（后台服务尤其要省）。
         final int fw = bmp.getWidth();
         final int fh = bmp.getHeight();
+        // 门界面等级数字的实测位置（样本 frame_20261102_210127_572.jpg，1264×2780）：
+        // 大号数字 4 落在 x 2.5%~9%、y 7.5%~13%；原区域（y 2%~10%）只切到数字上半截。
+        // 这里上边界下移到 4.5%、下边界放到 16.5%，保证整个数字都在里面。
         final float pl = 0.00f;
-        final float pt = 0.02f;
-        final float pr = 0.20f;
-        final float pb = 0.10f;
+        final float pt = 0.045f;
+        final float pr = 0.14f;
+        final float pb = 0.165f;
         final int cropX = Math.max(0, (int) (fw * pl));
         final int cropY = Math.max(0, (int) (fh * pt));
         final int cropW = Math.max(1, Math.min(fw - cropX, (int) (fw * pr) - cropX));
