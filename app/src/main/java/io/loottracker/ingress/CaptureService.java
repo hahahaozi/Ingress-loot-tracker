@@ -134,13 +134,7 @@ public class CaptureService extends Service {
             "0.200,0.3020,0.800,0.3460"   // 标题（奖励物品: / 蔷薇长廊）——留宽一些，窄了会丢字
                     + ";0.055,0.3430,0.487,0.4650"   // 左列（下边界放到 0.4650：3 行面板的底行会被 0.4520 切掉，见 ADR-014）
                     + ";0.518,0.3430,0.940,0.4650"  // 右列（同上）
-                    + ";0.020,0.800,0.980,1.000"    // 底部条：仅用于无人机判定（ADR-013：出现「召回/遥控机画面」）
-                    // 安卓真机的**掉落浮动列**（ADR-038）：hack 后物品先在左侧竖排飘出
-                    // （x1 Force Amp / L6 x2 XMP能量炮 / x1 XMP能量炮），跨 y 43%~80%，
-                    // 上面三块（y 34.3%~46.5%）只切到最上面一两行。这块从 y 43% 起，
-                    // 避免和 iOS 卡片面板的物品行重复计数。
-                    + ";0.010,0.430,0.450,0.860";
-
+                    + ";0.020,0.800,0.980,1.000";    // 底部条：仅用于无人机判定（ADR-013：出现「召回/遥控机画面」）
     /**
      * 已经**裁好**的面板图（整图就是面板）用的分区 ROI。
      *
@@ -241,6 +235,17 @@ public class CaptureService extends Service {
     private long lastPanelHitMs;
     /** 最近一次结果页探测的时刻。 */
     private long lastResultProbeMs;
+    /** 最近一次「看到结果页」的时刻（含只有动画没数字的情况）。 */
+    private long lastResultPageSeenMs;
+    /** 本轮是否已经拿到结果页百分比（拿到就不再高频重试）。 */
+    private boolean resultBonusCaptured;
+    /** 结果页高频重试间隔（毫秒）：数字出现后只留 1~2 s，慢了就抓不到。 */
+    private static final long RESULT_PROBE_FAST_MS = 400L;
+    /**
+     * 结果页卡片条带（追加到批量 OCR 的分区列表末尾）。
+     * 实测卡片 y≈30%~70%（frame_20261103_123943_461：入侵奖励 86% / 速度奖励 76%）。
+     */
+    private static final String RESULT_PAGE_BAND = "0.060,0.300,0.940,0.700";
     /** 符阵消失多久算「画完了」（毫秒）。 */
     private static final long GLYPH_GONE_MS = 3000L;
     /** 面板监视的探测间隔（毫秒）。 */
@@ -483,6 +488,8 @@ public class CaptureService extends Service {
         recordSaveInFlight = false;
         recording = true;
         sessionSinceMs = System.currentTimeMillis();
+        lastResultPageSeenMs = 0L;
+        resultBonusCaptured = false;
 
         ProbeState state = ProbeState.get();
         state.recording = true;
@@ -500,6 +507,8 @@ public class CaptureService extends Service {
         recordSaveInFlight = false;
         recording = true;
         sessionSinceMs = System.currentTimeMillis();
+        lastResultPageSeenMs = 0L;
+        resultBonusCaptured = false;
         ProbeState state = ProbeState.get();
         state.recording = true;
         state.recordedFrames = 0;
@@ -546,7 +555,12 @@ public class CaptureService extends Service {
         // 停止录制后自动补一遍 OCR + 入库：否则游戏里画完符只留下图片，库里什么都没有。
         // 只用本次录到的帧数做上限，避免把历史帧重复 OCR。
         if (recordedFrames > 0) {
-            runOcrBatch(recordedFrames, RoiPrefs.get(this));
+            // 批量 OCR 时**额外**带一条「结果页卡片」条带：结果页只活 1~2 s，实时探测容易踩空，
+            // 但帧本来就录着，让它的文字进 ocr.txt，归组时就能从帧里捡到百分比（ADR-038）。
+            String roi = RoiPrefs.get(this);
+            roi = (roi == null || roi.isEmpty())
+                    ? RESULT_PAGE_BAND : roi + ";" + RESULT_PAGE_BAND;
+            runOcrBatch(recordedFrames, roi);
         }
     }
 
@@ -1127,7 +1141,9 @@ public class CaptureService extends Service {
             return;
         }
         List<float[]> rects = new ArrayList<>();
-        rects.add(new float[]{0.08f, 0.26f, 0.92f, 0.56f});
+        // 结果页卡片实测范围（frame_20261103_123943_461）：卡片 y≈33.5%~69%，
+        // 「入侵奖励 86%」在上半、「速度奖励 76%」在下半。原 ROI（y 26%~56%）把速度奖励切掉了。
+        rects.add(new float[]{0.060f, 0.300f, 0.940f, 0.700f});
         recognizeRegions(bmp, rects, 0, new StringBuilder(), 0, 0L, new ProbeOcr.Callback() {
             @Override
             public void onDone(ProbeOcr.Result r) {
@@ -1135,7 +1151,14 @@ public class CaptureService extends Service {
                 if (!ResultPageReader.isResultPage(text)) {
                     return;
                 }
+                // 结果页刚弹出时是「入侵奖励: • • •」动画，数字要 ~1.5 s 后才出现
+                // （实测 12:39:41.5 是三颗点、12:39:43.4 才有 86%/76%）。
+                // 所以记下"见过结果页"，由调度层高频重试，直到拿到数字。
+                lastResultPageSeenMs = nowMs;
                 int[] bonuses = ResultPageReader.parseBonuses(text);
+                if (bonuses[0] < 0 && bonuses[1] < 0) {
+                    return;   // 只有动画、没有数字：这一帧不记
+                }
                 HackContext.ResultPage rp = new HackContext.ResultPage();
                 rp.tsMs = System.currentTimeMillis();
                 rp.state = "success";
@@ -1144,6 +1167,7 @@ public class CaptureService extends Service {
                 rp.speedBonus = bonuses[1];
                 hackContext.addResult(rp);
                 saveHackContext();
+                resultBonusCaptured = true;
                 // 百分比不是固定值（120%/70% 只是样本）。实测规则（所有者 2026-11-03）：
                 // **速度奖励 0% ⇒ 画符没画完整/画错**——hack 成功但 glyph 失败。
                 // 所以 speed 就是现成的「画符质量」信号，不用额外识别符格。
@@ -1186,6 +1210,11 @@ public class CaptureService extends Service {
         }
         // 交替：偶数拍 OCR 面板窄带，奇数拍 OCR 结果页条带
         panelProbeTicks++;
+        // 结果页刚被看到（且还没拿到数字）时优先高频重试——它只活 1~2 s
+        if (lastResultPageSeenMs > 0 && nowMs - lastResultPageSeenMs < 4000L && !resultBonusCaptured) {
+            probeResultPage(nowMs);
+            return;
+        }
         if (panelProbeTicks % 2 == 0) {
             probeResultPage(nowMs);
             return;
@@ -1591,8 +1620,12 @@ public class CaptureService extends Service {
                 // 结果页在符阵结束后 0~1 s 出现，但「符阵消失」要等 GLYPH_GONE_MS(3.4 s) 才判定，
                 // 那时结果页常常已经翻过去了（实测 11:46 那次 results 为空）。
                 // 所以录制期间只要 800 ms 没再看到符阵，就先开始探结果页（小 ROI，1.5 s 一次）。
+                // 一旦见过结果页（哪怕只有动画点）就切 400 ms 高频，抢在它消失前读到数字。
+                final boolean warm = lastResultPageSeenMs > 0
+                        && nowMs - lastResultPageSeenMs < 4000L && !resultBonusCaptured;
+                final long interval = warm ? RESULT_PROBE_FAST_MS : RESULT_PROBE_INTERVAL_MS;
                 if (lastGlyphSeenMs > 0 && nowMs - lastGlyphSeenMs >= RESULT_PROBE_AFTER_GLYPH_MS
-                        && nowMs - lastResultProbeMs >= RESULT_PROBE_INTERVAL_MS) {
+                        && nowMs - lastResultProbeMs >= interval) {
                     lastResultProbeMs = nowMs;
                     probeResultPage(nowMs);
                 }

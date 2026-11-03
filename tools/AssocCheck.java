@@ -75,7 +75,8 @@ public final class AssocCheck {
         int ok = 0;
         for (int i = 0; i < records.size() && i < HACKS; i++) {
             HackRecord r = records.get(i);
-            boolean good = ("测试塔" + i).equals(r.portalName)
+            // 2026-11-03 起**不读 PO 名字**（门名一律留空），这里只校验"物品有没有串位"。
+            boolean good = r.portalName != null && r.portalName.isEmpty()
                     && r.baseItems != null && r.baseItems.size() == 2
                     && r.bonusItems != null && r.bonusItems.size() == 2
                     && "ordered".equals(r.association)

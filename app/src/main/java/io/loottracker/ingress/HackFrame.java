@@ -175,7 +175,9 @@ public final class HackFrame {
                 case UNKNOWN -> Kind.UNKNOWN;
             };
         }
-        // 没有门名、或没有物品的 BASE 不算 hack 起点（否则信息卡之类会被当成一次 hack）
+        // 没有门名、或没有物品的 BASE 不算 hack 起点（否则信息卡之类会被当成一次 hack）。
+        // 注意：**门名仍然只当"证据"用，不落库**（2026-11-03 所有者决定：不读 PO 名字，
+        // 标题文本只用来判断"是不是奖励面板"）。去掉这个证据会让地图上的杂物帧变成记录。
         if (kind == Kind.BASE && (header.isEmpty() || items.isEmpty())) {
             kind = Kind.UNKNOWN;
         }

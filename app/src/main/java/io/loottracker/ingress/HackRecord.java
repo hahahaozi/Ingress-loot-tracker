@@ -126,11 +126,13 @@ public final class HackRecord {
         if (failed) {
             sb.append("hack 失败");
         } else {
-            sb.append(portalName);
-            if (mode == PanelParser.HackMode.DRONE) {
-                sb.append(" 无人机");
+            if (portalName != null && !portalName.isEmpty()) {
+                sb.append(portalName).append(' ');
             }
-            sb.append(" 原").append(baseQuantity()).append("/奖").append(bonusQuantity());
+            if (mode == PanelParser.HackMode.DRONE) {
+                sb.append("无人机 ");
+            }
+            sb.append("原").append(baseQuantity()).append("/奖").append(bonusQuantity());
             if (speedBonus == 0) {
                 // 速度奖励 0% ⇒ 画符没画完整/画错（hack 成功、glyph 失败）
                 sb.append(" 符✗");

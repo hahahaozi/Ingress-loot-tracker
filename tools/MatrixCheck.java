@@ -151,7 +151,8 @@ public final class MatrixCheck {
             s.baseRows += r.baseCount();
             s.bonusRows += r.bonusCount();
             // 结构性检查：没有物品的行、没有名字的门（失败记录除外）
-            if (!r.failed && r.portalName != null && r.portalName.trim().isEmpty()) {
+            // 2026-11-03 起不读 PO 名字：空门名是**预期状态**，不再算结构性错误
+            if (false && !r.failed && r.portalName != null && r.portalName.trim().isEmpty()) {
                 s.structuralErrors++;
             }
             if (badItems(r.baseItems) || badItems(r.bonusItems)) {

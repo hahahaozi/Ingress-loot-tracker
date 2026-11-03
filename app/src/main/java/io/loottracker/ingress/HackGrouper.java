@@ -207,7 +207,10 @@ public final class HackGrouper {
                 }
                 HackRecord r = new HackRecord();
                 r.kind = HackRecord.Kind.HACK;
-                r.portalName = ev.header;
+                // 不读 PO 名字（2026-11-03 所有者决定）：卡片标题常被 OCR 成
+                // 「YEL P6」「V 11/2」「这//」这类噪声，当门名落库只会污染 CSV。
+                // 标题文本只在 PanelParser 里用于判断"是不是奖励面板"。
+                r.portalName = "";
                 r.startedAtMs = ev.tsMs;
                 r.mode = sessionMode;
                 r.baseItems = ev.items;

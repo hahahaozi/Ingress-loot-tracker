@@ -158,7 +158,8 @@ public final class PanelCheck {
             HackRecord r = recs.get(0);
             bad += expect("原始掉落 2 件", r.baseCount() == 2, true);
             bad += expect("画符奖励 3 件", r.bonusCount() == 3, true);
-            bad += expect("门名=小区涼亭", "小区涼亭".equals(r.portalName), true);
+            // 2026-11-03 所有者决定：**不读 PO 名字**，门名一律留空（标题只用于判断奖励面板）
+            bad += expect("门名不落库（留空）", r.portalName == null || r.portalName.isEmpty(), true);
             bad += expect("关联=ordered", "ordered".equals(r.association), true);
         }
 

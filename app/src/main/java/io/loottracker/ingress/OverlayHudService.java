@@ -429,9 +429,13 @@ public class OverlayHudService extends Service {
                 sb.append("还没有记录\n");
             } else {
                 for (HackRecord r : recent) {
-                    sb.append(r.timeHm()).append(' ')
-                            .append(r.failed ? "失败" : r.portalName)
-                            .append(" 原").append(r.baseQuantity())
+                    sb.append(r.timeHm()).append(' ');
+                    if (r.failed) {
+                        sb.append("失败");
+                    } else if (r.portalName != null && !r.portalName.isEmpty()) {
+                        sb.append(r.portalName).append(' ');
+                    }
+                    sb.append("原").append(r.baseQuantity())
                             .append("/奖").append(r.bonusQuantity());
                     if (r.mode == PanelParser.HackMode.DRONE) {
                         sb.append(" 无人机");
