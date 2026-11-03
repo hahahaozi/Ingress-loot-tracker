@@ -215,6 +215,16 @@ public class CaptureService extends Service {
     private long panelWatchStartMs;
     /** 本次面板监视已抓到几帧（最多 3 帧后入库）。 */
     private int panelHits;
+    /** 面板 episode 序号：每次进 PANEL_WATCH 自增，用于把同一个 hack 的多帧合成一条记录。 */
+    private int panelEpisode;
+    /** 本次 episode 的第一帧时刻（合并文本的文件名用）。 */
+    private long panelEpisodeTs;
+    /** 本次 episode 累积的原始掉落 / 奖励文本。 */
+    private String panelBaseText;
+    private String panelBonusText;
+    private final Object panelTextLock = new Object();
+    /** 命令频道被误当符阵录下来时，丢弃这次录制（不跑 OCR/入库）。 */
+    private boolean discardEpisode;
     /**
      * 本轮采集的起始时刻（毫秒）。**归组只认这之后拍的帧**。
      *
@@ -250,7 +260,7 @@ public class CaptureService extends Service {
     /** 命令频道「仍在」的宽限（毫秒）：标题消失后还可能停一会儿。 */
     private static final long COMMAND_MODE_IDLE_MS = 12000L;
     /** 笔画读取间隔（毫秒）。 */
-    private static final long COMMAND_STROKE_MS = 700L;
+    private static final long COMMAND_STROKE_MS = 400L;
     /** 记下一条命令后的冷却（毫秒），避免同一次画被连读多次。 */
     private static final long COMMAND_COOLDOWN_MS = 8000L;
     /** 最近一次「看到结果页」的时刻（含只有动画没数字的情况）。 */
@@ -570,6 +580,11 @@ public class CaptureService extends Service {
         state.notifyChanged();
         Log.i(TAG, "record stopped: frames=" + recordedFrames);
         appendEvent("record stopped frames=" + recordedFrames + " auto=" + autoRecordActive);
+        if (discardEpisode) {
+            discardEpisode = false;
+            appendEvent("record discarded (no ocr/ingest)");
+            return;
+        }
         // 停止录制后自动补一遍 OCR + 入库：否则游戏里画完符只留下图片，库里什么都没有。
         // 只用本次录到的帧数做上限，避免把历史帧重复 OCR。
         if (recordedFrames > 0) {
@@ -675,6 +690,10 @@ public class CaptureService extends Service {
             panelWatchStartMs = 0L;
             lastPanelProbeMs = 0L;
             panelHits = 0;
+            panelEpisode++;
+            panelBaseText = null;
+            panelBonusText = null;
+            panelEpisodeTs = 0L;
         }
     }
 
@@ -1102,6 +1121,13 @@ public class CaptureService extends Service {
                     commandModeUntilMs = SystemClock.elapsedRealtime() + COMMAND_MODE_IDLE_MS;
                     lastCommandStrokeMs = 0L;
                     appendEvent("command channel detected");
+                    // 命令频道和符阵用同一个点阵：点的位置先被检测到就会误开录，
+                    // 这里把它停掉并**丢弃**这次录制（不跑 OCR/入库），否则会产出假 hack。
+                    if (recording) {
+                        discardEpisode = true;
+                        appendEvent("record discarded: 命令频道");
+                        handleRecordStop();
+                    }
                 }
             }
 
@@ -1378,6 +1404,23 @@ public class CaptureService extends Service {
         panelHits++;
         lastPanelHitMs = SystemClock.elapsedRealtime();
         appendEvent("panel hit #" + panelHits);
+        // 一个 hack 的所有面板帧最后合成**两个**文本文件（base / bonus）再入库：
+        // 早前每帧写一个 txt，同一面板不同帧的物品集合不完全相同时会被归成多条记录
+        // （实测 15:21:46 一次 hack 变成 4 条）。
+        PanelParser.Result parsed = PanelParser.parse(text);
+        boolean bonus = parsed.type == PanelParser.PanelType.BONUS;
+        synchronized (panelTextLock) {
+            if (panelEpisodeTs == 0L) {
+                panelEpisodeTs = System.currentTimeMillis();
+            }
+            String prev = bonus ? panelBonusText : panelBaseText;
+            String merged = (prev == null ? "" : prev + "\n") + text;
+            if (bonus) {
+                panelBonusText = merged;
+            } else {
+                panelBaseText = merged;
+            }
+        }
         final boolean last = panelHits >= 3;
         if (last) {
             stage = Stage.IDLE;
@@ -1386,9 +1429,9 @@ public class CaptureService extends Service {
         postToIo(new Runnable() {
             @Override
             public void run() {
-                savePanelFrameAndText(text);
+                saveLatestFrame();     // 留图作证据；文本在收尾时合并写
                 if (last) {
-                    startIngestNow();
+                    flushPanelTextsAndIngest();
                 }
             }
         });
@@ -1406,33 +1449,55 @@ public class CaptureService extends Service {
         postToIo(new Runnable() {
             @Override
             public void run() {
-                startIngestNow();
+                flushPanelTextsAndIngest();
             }
         });
     }
 
-    /** 保存当前帧与其 OCR 文本（IO 线程调用）。 */
-    private void savePanelFrameAndText(String text) {
-        File saved = saveLatestFrame();
+    /** 把本次面板 episode 的 base / bonus 文本各写成**一个**文件，然后入库。 */
+    private void flushPanelTextsAndIngest() {
         File dir = ocrDir();
-        if (saved == null || dir == null) {
-            appendEvent("panel captured but save failed");
-            return;
+        String base;
+        String bonus;
+        long ts;
+        synchronized (panelTextLock) {
+            base = panelBaseText;
+            bonus = panelBonusText;
+            ts = panelEpisodeTs;
+            panelBaseText = null;
+            panelBonusText = null;
+            panelEpisodeTs = 0L;
         }
-        String base = saved.getName().replaceAll("\\.(jpg|png)$", "");
-        File txt = new File(dir, base + ".roi.ocr.txt");
+        if (dir != null && ts > 0L) {
+            java.text.SimpleDateFormat fmt =
+                    new java.text.SimpleDateFormat("yyyyMMdd_HHmmss_SSS", java.util.Locale.US);
+            if (base != null && !base.isEmpty()) {
+                writeEpisodeText(dir, "frame_" + fmt.format(new java.util.Date(ts))
+                        + "_e" + panelEpisode + "_base.roi.ocr.txt", base);
+            }
+            if (bonus != null && !bonus.isEmpty()) {
+                // 奖励面板要排在原始面板之后：文件名时间 +1 s（同一 hack 内，不影响归组）
+                writeEpisodeText(dir, "frame_" + fmt.format(new java.util.Date(ts + 1000L))
+                        + "_e" + panelEpisode + "_bonus.roi.ocr.txt", bonus);
+            }
+            appendEvent("panel episode e" + panelEpisode + " base=" + (base != null)
+                    + " bonus=" + (bonus != null));
+        }
+        startIngestNow();
+    }
+
+    private void writeEpisodeText(File dir, String name, String text) {
         try {
-            java.io.FileOutputStream fos = new java.io.FileOutputStream(txt);
+            java.io.FileOutputStream fos = new java.io.FileOutputStream(new File(dir, name));
             try {
                 fos.write(text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
             } finally {
                 fos.close();
             }
+            appendEvent("panel saved " + name);
         } catch (Throwable t) {
             appendEvent("panel ocr write failed " + t);
-            return;
         }
-        appendEvent("panel saved " + saved.getName() + " -> " + txt.getName());
     }
 
     /** 面板收尾后的入库（IO 线程调用，保证在写完 txt 之后）。 */
