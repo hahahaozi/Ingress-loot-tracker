@@ -1043,26 +1043,35 @@ public class CaptureService extends Service {
         if (bmp == null) {
             return;
         }
-        // 颜色判据需要整帧像素（OCR 回调里拿不到 Bitmap，先取出来）
+        // 颜色判据只需要左上角那一小块，**不要**整帧 getPixels：
+        // 1264×2780 的 int[] 是 14 MB，每 2 s 分一次会让 GC 一直忙（后台服务尤其要省）。
         final int fw = bmp.getWidth();
         final int fh = bmp.getHeight();
-        final int[] framePixels = new int[fw * fh];
+        final float pl = 0.00f;
+        final float pt = 0.02f;
+        final float pr = 0.20f;
+        final float pb = 0.10f;
+        final int cropX = Math.max(0, (int) (fw * pl));
+        final int cropY = Math.max(0, (int) (fh * pt));
+        final int cropW = Math.max(1, Math.min(fw - cropX, (int) (fw * pr) - cropX));
+        final int cropH = Math.max(1, Math.min(fh - cropY, (int) (fh * pb) - cropY));
+        final int[] regionPixels = new int[cropW * cropH];
         try {
-            bmp.getPixels(framePixels, 0, fw, 0, 0, fw, fh);
+            bmp.getPixels(regionPixels, 0, cropW, cropX, cropY, cropW, cropH);
         } catch (Throwable t) {
             return;
         }
-        final int frameWidth = fw;
-        final int frameHeight = fh;
+        final int regionWidth = cropW;
+        final int regionHeight = cropH;
         List<float[]> rects = new ArrayList<>();
-        rects.add(new float[]{0.00f, 0.02f, 0.20f, 0.10f});
+        rects.add(new float[]{pl, pt, pr, pb});
         recognizeRegions(bmp, rects, 0, new StringBuilder(), 0, 0L, new ProbeOcr.Callback() {
             @Override
             public void onDone(ProbeOcr.Result r) {
                 String text = r.text == null ? "" : r.text.replace("[roi1]", "").trim();
                 int ocrLevel = ResultPageReader.parsePortalLevel(text);
                 int colorLevel = ResultPageReader.levelFromRegion(
-                        framePixels, frameWidth, frameHeight, 0.00, 0.02, 0.20, 0.10);
+                        regionPixels, regionWidth, regionHeight, 0.0, 0.0, 1.0, 1.0);
                 // 颜色是主判据（门界面的大号数字按等级染色，见 ADR-029）；
                 // OCR 数字只做交叉验证：两者都读到且不一致时记一条事件，仍以颜色为准。
                 int level = colorLevel > 0 ? colorLevel : ocrLevel;
