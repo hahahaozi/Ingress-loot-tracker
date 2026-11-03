@@ -64,12 +64,26 @@ public final class CommandLog {
         public boolean sawUnresolved;
     }
 
-    /** 按「两类各自取最后一条」解析这次 hack 生效的命令。 */
+    /** 按「两类各自取最后一条」解析这次 hack 生效的命令（不区分是否已被用掉）。 */
     public Resolution resolve(long hackStartMs, long lookBackMs) {
+        return resolveAfter(0L, hackStartMs, lookBackMs);
+    }
+
+    /**
+     * 同上，但只认 {@code afterTs **之后**}画出来的命令 —— 用于「命令**一次 hack 用掉就失效**」。
+     *
+     * <p>所有者 2026-11-03 的口径：hack B 必须重新画，不管间隔多短；
+     * 只要退出 glyph 界面命令就失效。所以归组时按记录时间顺序推进一个「已消费到哪」的游标，
+     * 每次 hack 只能看到游标之后画出来的命令。</p>
+     *
+     * @param afterTs    只考虑 {@code ts > afterTs} 的命令（上一次 hack 的结束时刻）
+     * @param hackStartMs 本次 hack 的开始时刻
+     */
+    public Resolution resolveAfter(long afterTs, long hackStartMs, long lookBackMs) {
         Resolution r = new Resolution();
-        long from = hackStartMs - Math.max(1_000L, lookBackMs);
+        long from = Math.max(hackStartMs - Math.max(1_000L, lookBackMs), afterTs);
         for (Entry e : entries) {
-            if (e.tsMs > hackStartMs + 2_000L || e.tsMs < from) {
+            if (e.tsMs > hackStartMs + 2_000L || e.tsMs <= from) {
                 continue;
             }
             if (e.kind == CommandVocab.Kind.UNKNOWN) {

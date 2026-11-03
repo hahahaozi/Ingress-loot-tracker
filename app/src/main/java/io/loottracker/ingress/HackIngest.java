@@ -133,7 +133,12 @@ public final class HackIngest {
         // M3：把采集期间顺带读到的门等级 / 结果页成绩按时间就近挂到记录上（ADR-028：只读不猜）
         applyHackContext(records, ocrDir, frameResults);
         s.records = records.size();
-        for (HackRecord r : records) {
+        // 命令**一次 hack 用掉就失效**（所有者 2026-11-03）：按时间顺序推进游标，
+        // 每条记录只能看到「上一次 hack 结束之后」画出来的命令。
+        List<HackRecord> ordered = new ArrayList<>(records);
+        ordered.sort(java.util.Comparator.comparingLong(x -> x.startedAtMs));
+        long consumedThroughMs = 0L;
+        for (HackRecord r : ordered) {
             if (r.kind == HackRecord.Kind.DROP) {
                 s.drops++;
             } else if (r.failed) {
@@ -195,17 +200,22 @@ public final class HackIngest {
                 }
             }
         }
-        if (ctx.results.isEmpty() && ctx.portalLevels.isEmpty()) {
-            return;
-        }
-        for (HackRecord r : records) {
+        // 注意：不能因为"没有门等级/结果页"就整段跳过——命令频道（M3-3）也可能有值。
+        // 命令**一次 hack 用掉就失效**（所有者 2026-11-03）：按时间顺序推进游标，
+        // 每条记录只能看到「上一次 hack 结束之后」画出来的命令。
+        List<HackRecord> ordered = new ArrayList<>(records);
+        ordered.sort(java.util.Comparator.comparingLong(x -> x.startedAtMs));
+        long consumedThroughMs = 0L;
+        for (HackRecord r : ordered) {
             // DROP（录制从中间开始、没抓到原始面板）同样要挂门等级/结果页：
             // 实测 13:34 那次只有「奖励物品」卡片，被归成 DROP，结果页 10%/0% 就白白丢掉了。
             if (r.failed) {
                 continue;
             }
             // M3-3：命令频道。两类可以**并存**、同类**最后一条生效**（ADR-042）。
-            CommandLog.Resolution cmd = cmdLog.resolve(r.startedAtMs, 60_000L);
+            CommandLog.Resolution cmd = cmdLog.resolveAfter(consumedThroughMs, r.startedAtMs, 60_000L);
+            consumedThroughMs = Math.max(consumedThroughMs,
+                    r.closedAtMs > 0 ? r.closedAtMs : r.startedAtMs);
             if (r.kind == HackRecord.Kind.DROP) {
                 r.speedCommandStatus = "notApplicable";
                 r.keyCommandStatus = "notApplicable";

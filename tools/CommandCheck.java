@@ -103,6 +103,18 @@ public final class CommandCheck {
             check("速度类最后一条生效：complex", last2.speed == null ? null : last2.speed.kind.name(), "COMPLEX");
             check("钥匙仍是 less", last2.key == null ? null : last2.key.kind.name(), "LESS");
             check("超窗后速度类消失", log.resolve(t0 + 200_000L, 60_000L).speed == null, true);
+
+            // 9) 命令「一次 hack 用掉就失效」：hack B 必须重新画，不管间隔多短
+            CommandLog c2 = new CommandLog();
+            add(c2, t0, CommandVocab.Kind.MORE);
+            CommandLog.Resolution hackA = c2.resolveAfter(0L, t0 + 1_000L, 60_000L);
+            check("第一次 hack 拿到 more", hackA.key == null ? null : hackA.key.kind.name(), "MORE");
+            // 上一次 hack 结束于 t0+30_000，第二次 hack 在 t0+40_000 → 不应再看到 t0 那条
+            CommandLog.Resolution hackB = c2.resolveAfter(t0 + 30_000L, t0 + 40_000L, 60_000L);
+            check("第二次 hack 拿不到旧命令", hackB.key == null, true);
+            add(c2, t0 + 45_000L, CommandVocab.Kind.LESS);
+            CommandLog.Resolution hackC = c2.resolveAfter(t0 + 30_000L, t0 + 50_000L, 60_000L);
+            check("重新画后第三次 hack 拿到 less", hackC.key == null ? null : hackC.key.kind.name(), "LESS");
             f.delete();
         } catch (Exception e) {
             System.out.println("  FAIL 时间线文件测试异常：" + e);
