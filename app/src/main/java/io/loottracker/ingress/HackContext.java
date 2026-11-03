@@ -146,19 +146,43 @@ public final class HackContext {
         return sb.toString();
     }
 
+    /**
+     * 正则**必须**把收尾的 {@code \}} 也转义。
+     *
+     * <p>坑（2026-11-03 实机崩在启动）：Android 12+ 的 {@code java.util.regex} 由 ICU 实现，
+     * 反斜杠转义后的 {@code \{} 是字面量左括号，但**未转义的 {@code }} 会被 ICU 判成
+     * “Unmatched }”直接抛 {@link java.util.regex.PatternSyntaxException}**；桌面 JVM 却容忍它。
+     * 于是本地跑得好好的，装到手机上 {@code HackContext} 静态初始化就炸，
+     * 连带 {@code CaptureService} 构造失败——App 完全起不来。见 ADR-031。</p>
+     */
     private static final Pattern PORTAL_ENTRY =
-            Pattern.compile("\\{\"ts\":(\\d+),\"level\":(\\d+)}");
-    private static final Pattern RESULT_ENTRY = Pattern.compile(
+            compileOrNull("\\{\"ts\":(\\d+),\"level\":(\\d+)\\}");
+    private static final Pattern RESULT_ENTRY = compileOrNull(
             "\\{\"ts\":(\\d+),\"state\":\"([^\"]*)\",\"glyphCount\":(-?\\d+),"
-                    + "\"hackingBonus\":(-?\\d+),\"speedBonus\":(-?\\d+)}");
+                    + "\"hackingBonus\":(-?\\d+),\"speedBonus\":(-?\\d+)\\}");
+
+    /**
+     * 编译失败时返回 {@code null} 而不是抛异常。
+     *
+     * <p>这些 Pattern 是 {@code static final}，一旦 在 {@code <clinit>} 里抛出，
+     * 整个类的初始化就永久失败（{@code NoClassDefFoundError}），采集服务跟着陪葬。
+     * 元数据是**锦上添花**，绝不能反过来拖垮掉落数据采集。</p>
+     */
+    private static Pattern compileOrNull(String regex) {
+        try {
+            return Pattern.compile(regex);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
 
     public static HackContext parse(String json) {
         HackContext ctx = new HackContext();
         if (json == null) {
             return ctx;
         }
-        Matcher p = PORTAL_ENTRY.matcher(json);
-        while (p.find()) {
+        Matcher p = PORTAL_ENTRY == null ? null : PORTAL_ENTRY.matcher(json);
+        while (p != null && p.find()) {
             try {
                 ctx.portalLevels.add(new PortalLevel(Long.parseLong(p.group(1)),
                         Integer.parseInt(p.group(2))));
@@ -166,8 +190,8 @@ public final class HackContext {
                 // 跳过坏条目
             }
         }
-        Matcher r = RESULT_ENTRY.matcher(json);
-        while (r.find()) {
+        Matcher r = RESULT_ENTRY == null ? null : RESULT_ENTRY.matcher(json);
+        while (r != null && r.find()) {
             try {
                 ResultPage rp = new ResultPage();
                 rp.tsMs = Long.parseLong(r.group(1));

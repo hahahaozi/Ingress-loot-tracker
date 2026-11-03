@@ -71,6 +71,82 @@ public final class LootCommands {
         }
     }
 
+    /**
+     * 元数据上下文自检（{@code context_selftest}）。
+     *
+     * <p><b>为什么需要</b>：2026-11-03 早上的事故是 {@link HackContext} 的静态正则
+     * 在 Android 的 ICU 正则引擎上编译失败，导致 {@code <clinit>} 抛
+     * {@code ExceptionInInitializerError}，连带 {@code CaptureService} 构造失败——
+     * App 根本起不来，而**桌面 JVM 上同一份正则完全正常**。所以凡是「只在真机能验证」
+     * 的静态初始化，都要有一条装上手机后能立刻跑的自检。</p>
+     *
+     * <p>本自检故意走一遍 {@code 构造 → toJson → parse → 字段比对}，
+     * 任何一步抛 {@link Throwable}（含类初始化失败）都会写 {@code pass:false}。</p>
+     */
+    public static void contextSelfTest(Context context, Callback cb) {
+        StringBuilder json = new StringBuilder(1024);
+        json.append("{\n  \"pass\": ");
+        StringBuilder checks = new StringBuilder(1024);
+        boolean ok = true;
+        int n = 0;
+        try {
+            HackContext ctx = new HackContext();
+            ctx.addPortalLevel(1_700_000_000_000L, 4);
+            HackContext.ResultPage r = new HackContext.ResultPage();
+            r.tsMs = 1_700_000_060_000L;
+            r.state = "success";
+            r.glyphCount = 4;
+            r.hackingBonus = 120;
+            r.speedBonus = 72;
+            ctx.addResult(r);
+
+            String text = ctx.toJson();
+            n++; ok &= text.contains("\"level\":4");
+            checks.append(checks.length() == 0 ? "" : ",\n")
+                    .append("    {\"name\": \"toJson 含门等级\", \"ok\": ").append(text.contains("\"level\":4"))
+                    .append(", \"detail\": \"").append(text.length()).append(" 字节\"}");
+
+            HackContext back = HackContext.parse(text);
+            n++; boolean e1 = back.portalLevels.size() == 1;
+            ok &= e1;
+            checks.append(",\n    {\"name\": \"parse 回读门等级\", \"ok\": ").append(e1)
+                    .append(", \"detail\": \"count=").append(back.portalLevels.size()).append("\"}");
+
+            n++; boolean e2 = back.results.size() == 1;
+            ok &= e2;
+            checks.append(",\n    {\"name\": \"parse 回读结果页\", \"ok\": ").append(e2)
+                    .append(", \"detail\": \"count=").append(back.results.size()).append("\"}");
+
+            int lv = back.portalLevelFor(1_700_000_001_000L);
+            n++; boolean e3 = lv == 4;
+            ok &= e3;
+            checks.append(",\n    {\"name\": \"门等级按时间就近匹配\", \"ok\": ").append(e3)
+                    .append(", \"detail\": \"level=").append(lv).append("\"}");
+
+            HackContext.ResultPage got = back.resultFor(1_700_000_001_000L, 1_700_000_061_000L);
+            n++; boolean e4 = got != null && got.hackingBonus == 120 && got.speedBonus == 72
+                    && "success".equals(got.state) && got.glyphCount == 4;
+            ok &= e4;
+            checks.append(",\n    {\"name\": \"结果页字段往返\", \"ok\": ").append(e4)
+                    .append(", \"detail\": \"")
+                    .append(got == null ? "null" : got.hackingBonus + "/" + got.speedBonus + " state=" + got.state)
+                    .append("\"}");
+        } catch (Throwable t) {
+            ok = false;
+            checks.append(checks.length() == 0 ? "" : ",\n")
+                    .append("    {\"name\": \"静态初始化/解析抛异常\", \"ok\": false, \"detail\": \"")
+                    .append(t.getClass().getSimpleName()).append(": ")
+                    .append(t.getMessage() == null ? "" : t.getMessage().replace("\"", "'").replace("\n", " "))
+                    .append("\"}");
+        }
+        json.append(ok).append(",\n  \"checks\": [\n").append(checks).append("\n  ]\n}\n");
+        String report = json.toString();
+        writeProbeFile(context, "context-selftest.json", report);
+        if (cb != null) {
+            cb.onResult(ok ? "context_selftest: PASS" : "context_selftest: FAIL");
+        }
+    }
+
     /** 导出全部记录为 JSON。 */
     public static void dbDump(Context context, Callback cb) {
         String json;
@@ -131,7 +207,7 @@ public final class LootCommands {
         try {
             FrameStore.prune(context, FrameStore.DEFAULT_KEEP);
             HackIngest.Summary s = HackIngest.ingest(ocr, LootDb.get(context),
-                    SettingsPrefs.groupingOptions(context), SettingsPrefs.hudMaxItems(context));
+                    SettingsPrefs.groupingOptions(context), SettingsPrefs.hudMaxItems(context), 0L);
             writeProbeFile(context, "ingest.json", s.toJson());
             Log.i(TAG, "ingest: " + s.brief());
             if (cb != null) {

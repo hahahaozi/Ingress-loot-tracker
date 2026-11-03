@@ -218,6 +218,16 @@ public final class LootDb extends SQLiteOpenHelper {
     private int upsert(SQLiteDatabase db, HackRecord r) {
         String id = r.recordId();
         String prevMode = existingCommandMode(db, id);
+        if (prevMode == null) {
+            // 内容级兜底去重（ADR-032）：record_id 含会话/序号，重跑老帧时会变，
+            // 于是同一时刻的同一件事会被插成两条。用「起始时刻 + 类型」认人：
+            // 两次不同的 hack 不可能在同一毫秒开始。
+            String twin = existingIdAt(db, r.startedAtMs, r.kind == HackRecord.Kind.DROP ? "drop" : "hack");
+            if (twin != null) {
+                id = twin;
+                prevMode = existingCommandMode(db, id);
+            }
+        }
         int code = CODE_INSERTED;
         String mode = r.sqlCommandMode();
         if (prevMode != null) {
@@ -231,8 +241,17 @@ public final class LootDb extends SQLiteOpenHelper {
                 mode = prevMode;
             }
         }
-        insertRecord(db, r, mode);
+        insertRecord(db, r, mode, id);
         return code;
+    }
+
+    /** 找「同一起始时刻 + 同一类型」的已有记录 id；没有返回 null。 */
+    private static String existingIdAt(SQLiteDatabase db, long startedAtMs, String kind) {
+        try (Cursor c = db.rawQuery("SELECT record_id FROM " + TABLE_RECORD
+                + " WHERE started_at_utc = ? AND kind = ? LIMIT 1",
+                new String[]{String.valueOf(startedAtMs), kind})) {
+            return c.moveToFirst() ? c.getString(0) : null;
+        }
     }
 
     /** 把 M3 的字段写进 ContentValues：未知用 NULL，导出时就是空列（ADR-023）。 */
@@ -249,8 +268,7 @@ public final class LootDb extends SQLiteOpenHelper {
         cv.put("portal_level_conflict", r.portalLevelConflict ? 1 : null);
         cv.put("portal_level_source", emptyToNull(r.portalLevelSource));
     }
-    private void insertRecord(SQLiteDatabase db, HackRecord r, String commandMode) {
-        String id = r.recordId();
+    private void insertRecord(SQLiteDatabase db, HackRecord r, String commandMode, String id) {
         ContentValues cv = new ContentValues();
         cv.put("record_id", id);
         cv.put("kind", r.kind == HackRecord.Kind.DROP ? "drop" : "hack");

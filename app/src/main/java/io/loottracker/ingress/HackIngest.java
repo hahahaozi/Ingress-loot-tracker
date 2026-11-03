@@ -74,20 +74,17 @@ public final class HackIngest {
      */
     @Deprecated
     public static Summary ingest(File ocrDir, LootDb db) throws IOException {
-        return ingest(ocrDir, db, HackGrouper.Options.DEFAULTS, 4);
+        return ingest(ocrDir, db, HackGrouper.Options.DEFAULTS, 4, 0L);
     }
 
     /**
-     * 归组并落库。
+     * 只归组「本次会话」的帧。
      *
-     * @param ocrDir      含 {@code *.ocr.txt} 的目录
-     * @param db          数据库
-     * @param options     归组参数（来自 {@link SettingsPrefs}）
-     * @param hudMaxItems HUD 每桶最多显示几件（来自设置）
-     * @throws IOException 读文件失败
+     * @param sinceMs 只处理时间戳 ≥ 它的帧；{@code <= 0} 表示不限（历史数据重跑用）。
      */
     public static Summary ingest(File ocrDir, LootDb db,
-                                 HackGrouper.Options options, int hudMaxItems) throws IOException {
+                                 HackGrouper.Options options, int hudMaxItems,
+                                 long sinceMs) throws IOException {
         Summary s = new Summary();
         if (ocrDir == null || !ocrDir.isDirectory()) {
             return s;
@@ -103,6 +100,10 @@ public final class HackIngest {
             String text = new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8);
             HackFrame frame = HackFrame.fromOcr(f.getName(), text);
             if (frame != null) {
+                // 会话窗口：老帧不再参与归组（否则会重复入库，见 ADR-032）
+                if (sinceMs > 0 && frame.tsMs > 0 && frame.tsMs < sinceMs) {
+                    continue;
+                }
                 frames.add(frame);
             }
         }

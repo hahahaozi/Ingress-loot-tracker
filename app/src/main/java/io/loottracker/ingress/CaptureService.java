@@ -216,6 +216,15 @@ public class CaptureService extends Service {
     private long panelWatchStartMs;
     /** 本次面板监视已抓到几帧（最多 3 帧后入库）。 */
     private int panelHits;
+    /**
+     * 本轮采集的起始时刻（毫秒）。**归组只认这之后拍的帧**。
+     *
+     * <p>坑（2026-11-03）：{@code HackIngest} 原先扫描 {@code frames/ocr} 整个目录，
+     * 于是每次入库都把以前所有会话的帧重新归组一遍——8:33 那次采集的结果是
+     * 「把 11-02 22:08/22:09 的老帧重新入库，新增 2 条重复记录」，
+     * 而本次 hack 自己的掉落一条都没进。见 ADR-032。</p>
+     */
+    private long sessionSinceMs;
     /** M3：采集期间顺带读到的门等级与结果页成绩（按时间戳就近挂到记录上）。 */
     private final HackContext hackContext = new HackContext();
     private long lastPortalProbeMs;
@@ -458,6 +467,7 @@ public class CaptureService extends Service {
         lastRecordMs = 0L;
         recordSaveInFlight = false;
         recording = true;
+        sessionSinceMs = System.currentTimeMillis();
 
         ProbeState state = ProbeState.get();
         state.recording = true;
@@ -474,6 +484,7 @@ public class CaptureService extends Service {
         lastRecordMs = 0L;
         recordSaveInFlight = false;
         recording = true;
+        sessionSinceMs = System.currentTimeMillis();
         ProbeState state = ProbeState.get();
         state.recording = true;
         state.recordedFrames = 0;
@@ -980,8 +991,9 @@ public class CaptureService extends Service {
         final Context app = getApplicationContext();
         new Thread(() -> {
             try {
+                final long since = sessionSinceMs > 0 ? sessionSinceMs - 5000L : 0L;
                 HackIngest.Summary s = HackIngest.ingest(ocrDir, LootDb.get(app),
-                        SettingsPrefs.groupingOptions(app), SettingsPrefs.hudMaxItems(app));
+                        SettingsPrefs.groupingOptions(app), SettingsPrefs.hudMaxItems(app), since);
                 File root = ProbeReport.probeDir(app);
                 if (root != null) {
                     writeText(new File(root, "ingest.json"), s.toJson());
@@ -1153,9 +1165,15 @@ public class CaptureService extends Service {
             @Override
             public void onDone(ProbeOcr.Result r) {
                 PanelParser.Result parsed = PanelParser.parse(r.text);
+                final String raw = r.text == null ? "" : r.text;
+                // 命中判定**必须有物品行**，不能只看 type：
+                // 实测掉落浮动条（L3 x2 / 名称）会被 classifyHeader 误判成 BASE，
+                // 于是连拍 3 帧「0 物品的空面板」就收工，真正的「奖励物品:」面板还没出现就错过了。
+                final boolean failish = raw.contains("失败") || raw.contains("故障")
+                        || raw.contains("冷却") || raw.contains("无法");
+                final boolean isPanel = !parsed.items.isEmpty() || failish;
                 appendEvent("panel probe type=" + parsed.type + " items=" + parsed.items.size()
-                        + " header=" + parsed.header);
-                boolean isPanel = parsed.type != PanelParser.PanelType.UNKNOWN || !parsed.items.isEmpty();
+                        + " header=" + parsed.header + (isPanel ? " HIT" : ""));
                 if (isPanel) {
                     panelHit(r.text);
                 } else if (panelHits > 0) {

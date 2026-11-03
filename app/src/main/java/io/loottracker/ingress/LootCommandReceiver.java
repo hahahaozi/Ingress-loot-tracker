@@ -64,6 +64,10 @@ public final class LootCommandReceiver extends BroadcastReceiver {
                     case "db_selftest":
                         LootCommands.dbSelfTest(app, cb);
                         break;
+                    case "context_selftest":
+                        // 元数据上下文的静态初始化 + 正则 + 往返（ICU 正则坑的真机防线）
+                        LootCommands.contextSelfTest(app, cb);
+                        break;
                     case "db_dump":
                         LootCommands.dbDump(app, cb);
                         break;
