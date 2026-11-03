@@ -112,30 +112,25 @@ public final class HackRecord {
     }
 
     /**
-     * HUD 显示文本：**只显示本次掉落明细**（ADR-017）。
+     * HUD 收起态文本：**只有一行**（ADR-035）。
      *
-     * @param maxItems 每桶最多列出几件，避免 HUD 长到挡住操作区
+     * <p>游戏内 HUD 不是报表，多占一行就多挡一块画面（面板窄带 y 30%~47% 很容易被压到）。
+     * 收起态只给"这一 hack 是什么 + 数量"：{@code 21:46 长廊 原2/奖2}；
+     * 物品明细留在点一下展开的详情里。</p>
+     *
+     * @param maxItems 兼容旧调用（收起态不再列出物品）
      */
     public String hudText(int maxItems) {
-        StringBuilder sb = new StringBuilder(192);
+        StringBuilder sb = new StringBuilder(64);
         sb.append(timeHm()).append(' ');
         if (failed) {
             sb.append("hack 失败");
         } else {
             sb.append(portalName);
             if (mode == PanelParser.HackMode.DRONE) {
-                sb.append(" · 无人机");
+                sb.append(" 无人机");
             }
-        }
-        sb.append('\n');
-        if (!baseItems.isEmpty()) {
-            sb.append("原始 ").append(brief(baseItems, maxItems)).append('\n');
-        }
-        if (!bonusItems.isEmpty()) {
-            sb.append("奖励 ").append(brief(bonusItems, maxItems)).append('\n');
-        }
-        if (baseItems.isEmpty() && bonusItems.isEmpty()) {
-            sb.append(failed ? "" : "（无掉落）\n");
+            sb.append(" 原").append(baseQuantity()).append("/奖").append(bonusQuantity());
         }
         return sb.toString();
     }

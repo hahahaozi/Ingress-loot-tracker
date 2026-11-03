@@ -221,7 +221,8 @@ public class OverlayHudService extends Service {
 
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(12), dp(8), dp(12), dp(8));
+        // 紧凑模式（ADR-035）：单行、无标题、无提示语。游戏内 HUD 只该占一条信息的位置。
+        card.setPadding(dp(10), dp(5), dp(10), dp(5));
 
         GradientDrawable background = new GradientDrawable();
         background.setColor(Color.argb(205, 16, 18, 22));
@@ -229,17 +230,11 @@ public class OverlayHudService extends Service {
         background.setStroke(dp(1), Color.argb(120, 255, 255, 255));
         card.setBackground(background);
 
-        TextView title = new TextView(this);
-        title.setText("掉落统计");
-        title.setTextColor(Color.WHITE);
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        card.addView(title);
-
         metricsView = new TextView(this);
         metricsView.setTextColor(Color.argb(255, 226, 230, 236));
-        metricsView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        metricsView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         metricsView.setTypeface(Typeface.MONOSPACE);
+        metricsView.setSingleLine(false);
         card.addView(metricsView);
 
         WindowManager.LayoutParams params = new WindowManager.LayoutParams(
@@ -447,7 +442,6 @@ public class OverlayHudService extends Service {
         } catch (Throwable t) {
             sb.append("读库失败\n");
         }
-        sb.append("（点一下收起）\n");
     }
 
     private void updateLayout() {
@@ -523,23 +517,18 @@ public class OverlayHudService extends Service {
 
         ProbeState.Snapshot s = ProbeState.get().snapshot();
 
-        // 收起态（默认）：ADR-017 的「只显示本次掉落明细」，一行都不多占。
+        // 收起态（默认）：**只占一行**，连提示语都不要（ADR-035）。
         // 展开态：点一下 HUD 展开成「累计 + 最近 3 次」，再点收起——游戏内看历史用这个，
         // 不需要切出游戏（切出去 Ingress 会掉线重连，hack 就断了）。
         StringBuilder sb = new StringBuilder(256);
         if (expanded) {
             appendExpanded(sb);
+            if (!s.capturing) {
+                sb.append("（未抓屏）\n");
+            }
         } else {
             String loot = ProbeState.get().lastLootSummary;
-            if (loot == null || loot.isEmpty()) {
-                sb.append("等待面板…\n");
-            } else {
-                sb.append(loot);
-            }
-            sb.append("（点一下展开）\n");
-        }
-        if (!s.capturing) {
-            sb.append("（未抓屏）\n");
+            sb.append(loot == null || loot.isEmpty() ? "等待面板…" : loot);
         }
         metricsView.setText(sb.toString());
     }
