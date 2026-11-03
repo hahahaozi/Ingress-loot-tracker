@@ -225,6 +225,30 @@ public class CaptureService extends Service {
     private final Object panelTextLock = new Object();
     /** 命令频道被误当符阵录下来时，丢弃这次录制（不跑 OCR/入库）。 */
     private boolean discardEpisode;
+    /** 关键窗口截止时刻：窗口内把采样提到 100 ms（方案 A）。 */
+    private long burstUntilMs;
+    /** 环形缓冲：窗口内保留最近 2 s 的画面（方案 B），触发时才落盘。 */
+    private final java.util.ArrayDeque<RingFrame> ring = new java.util.ArrayDeque<>();
+    private long lastRingMs;
+    /** 环形缓冲里的一帧（半分辨率 JPEG，约 60~90 KB）。 */
+    private static final class RingFrame {
+        final long tsMs;
+        final byte[] jpeg;
+
+        RingFrame(long tsMs, byte[] jpeg) {
+            this.tsMs = tsMs;
+            this.jpeg = jpeg;
+        }
+    }
+    /** 关键窗口的采样间隔（毫秒）。 */
+    private static final long KEYWINDOW_INTERVAL_MS = 100L;
+    /** 关键窗口默认持续多久（毫秒）。 */
+    private static final long BURST_SPAN_MS = 4000L;
+    /** 环形缓冲保留时长 / 上限。 */
+    private static final long RING_SPAN_MS = 2000L;
+    private static final int RING_MAX = 24;
+    /** 环形缓冲采样间隔（毫秒）。 */
+    private static final long RING_INTERVAL_MS = 100L;
     /**
      * 本轮采集的起始时刻（毫秒）。**归组只认这之后拍的帧**。
      *
@@ -690,6 +714,7 @@ public class CaptureService extends Service {
             panelWatchStartMs = 0L;
             lastPanelProbeMs = 0L;
             panelHits = 0;
+            burstUntilMs = nowMs + BURST_SPAN_MS;
             panelEpisode++;
             panelBaseText = null;
             panelBonusText = null;
@@ -1085,6 +1110,77 @@ public class CaptureService extends Service {
         return dir == null ? null : new File(dir, "hack-context.json");
     }
 
+    /**
+     * 环形缓冲采一帧（方案 B）：只在「关键窗口且没在录制」时采，
+     * 半分辨率 JPEG（约 60~90 KB），保留最近 2 s。
+     */
+    private void captureRingFrame(long nowMs) {
+        if (nowMs - lastRingMs < RING_INTERVAL_MS) {
+            return;
+        }
+        lastRingMs = nowMs;
+        final Bitmap bmp;
+        try {
+            bmp = buildBitmapFromCache();
+        } catch (Throwable t) {
+            return;
+        }
+        if (bmp == null) {
+            return;
+        }
+        try {
+            int w = Math.max(1, bmp.getWidth() / 2);
+            int h = Math.max(1, bmp.getHeight() / 2);
+            Bitmap small = Bitmap.createScaledBitmap(bmp, w, h, false);
+            java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream(96 * 1024);
+            small.compress(Bitmap.CompressFormat.JPEG, 80, bos);
+            if (small != bmp) {
+                small.recycle();
+            }
+            ring.addLast(new RingFrame(nowMs, bos.toByteArray()));
+            while (ring.size() > RING_MAX
+                    || (ring.peekFirst() != null && nowMs - ring.peekFirst().tsMs > RING_SPAN_MS)) {
+                ring.removeFirst();
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "ring capture failed", t);
+        }
+    }
+
+    /**
+     * 把环形缓冲里的帧落盘（触发式，方案 B）：只在真的要用到时写盘。
+     * 文件名带 {@code _ring}，随普通帧一起被批量 OCR 覆盖，也可以 adb pull 人工回看。
+     */
+    private void flushRing(String reason) {
+        if (ring.isEmpty()) {
+            return;
+        }
+        File dir = framesDir(this);
+        if (dir == null) {
+            ring.clear();
+            return;
+        }
+        java.text.SimpleDateFormat fmt =
+                new java.text.SimpleDateFormat("yyyyMMdd_HHmmss_SSS", java.util.Locale.US);
+        int n = 0;
+        for (RingFrame f : ring) {
+            File out = new File(dir, "frame_" + fmt.format(new java.util.Date(f.tsMs)) + "_ring.jpg");
+            try {
+                java.io.FileOutputStream fos = new java.io.FileOutputStream(out);
+                try {
+                    fos.write(f.jpeg);
+                } finally {
+                    fos.close();
+                }
+                n++;
+            } catch (Throwable t) {
+                Log.w(TAG, "ring flush failed", t);
+            }
+        }
+        ring.clear();
+        appendEvent("ring flushed " + n + " frames (" + reason + ")");
+    }
+
     /** probe 目录下的命令频道时间线（M3-3）。 */
     private File commandsFile() {
         File dir = ProbeReport.probeDir(this);
@@ -1119,6 +1215,7 @@ public class CaptureService extends Service {
                 String t = r.text == null ? "" : r.text.replace("[roi1]", "");
                 if (t.contains("命令频道") || t.contains("命令頻道") || t.contains("COMMAND")) {
                     commandModeUntilMs = SystemClock.elapsedRealtime() + COMMAND_MODE_IDLE_MS;
+                    burstUntilMs = SystemClock.elapsedRealtime() + COMMAND_MODE_IDLE_MS;
                     lastCommandStrokeMs = 0L;
                     appendEvent("command channel detected");
                     // 命令频道和符阵用同一个点阵：点的位置先被检测到就会误开录，
@@ -1294,6 +1391,7 @@ public class CaptureService extends Service {
                 // （实测 12:39:41.5 是三颗点、12:39:43.4 才有 86%/76%）。
                 // 所以记下"见过结果页"，由调度层高频重试，直到拿到数字。
                 lastResultPageSeenMs = nowMs;
+                burstUntilMs = Math.max(burstUntilMs, nowMs + BURST_SPAN_MS);
                 int[] bonuses = ResultPageReader.parseBonuses(text);
                 if (bonuses[0] < 0 && bonuses[1] < 0) {
                     return;   // 只有动画、没有数字：这一帧不记
@@ -1403,6 +1501,7 @@ public class CaptureService extends Service {
     private void panelHit(final String text) {
         panelHits++;
         lastPanelHitMs = SystemClock.elapsedRealtime();
+        flushRing("panel-hit");
         appendEvent("panel hit #" + panelHits);
         // 一个 hack 的所有面板帧最后合成**两个**文本文件（base / bonus）再入库：
         // 早前每帧写一个 txt，同一面板不同帧的物品集合不完全相同时会被归成多条记录
@@ -1768,11 +1867,18 @@ public class CaptureService extends Service {
             // 早前固定 500 ms，导致把采集间隔改成 200 ms 也没用：实测仍只有 0.5 s/帧。
             long throttle;
             if (recording) {
-                throttle = Math.max(100L, Math.min(FRAME_INTERVAL_MS, recordIntervalMs));
+                // 关键窗口（方案 A）：结算页/命令频道/面板都在这个窗口出现，0.5 s 的东西
+                // 在 200 ms 采样下只有 2 帧，降到 100 ms 能拿到 5 帧。
+                long eff = burstUntilMs > nowMs ? KEYWINDOW_INTERVAL_MS : recordIntervalMs;
+                throttle = Math.max(60L, Math.min(FRAME_INTERVAL_MS, eff));
             } else if (stage == Stage.PANEL_WATCH) {
                 throttle = PANEL_PROBE_INTERVAL_MS;
             } else {
                 throttle = IDLE_INTERVAL_MS;
+            }
+            // 关键窗口内（不论哪个阶段）都提帧：0.5 s 的结算页只靠 1 s 采样必然踩空
+            if (burstUntilMs > nowMs) {
+                throttle = Math.min(throttle, KEYWINDOW_INTERVAL_MS);
             }
             if (lastProcessedFrameMs != 0L && nowMs - lastProcessedFrameMs < throttle) {
                 return;
@@ -1792,6 +1898,9 @@ public class CaptureService extends Service {
             FrameStats stats = analyzeFrame(buffer, width, height, rowStride, pixelStride);
             cacheLatestFrame(buffer, rowStride, pixelStride, width, height);
             // 命令频道（M3-3）画在同一个 11 点阵上：不先判断的话会被 auto-record 当成一次 hack。
+            if (burstUntilMs > nowMs && !recording) {
+                captureRingFrame(nowMs);
+            }
             boolean cmdActive = commandChannelActive(nowMs);
             if (!cmdActive && !recording) {
                 probeCommandChannel(nowMs);
