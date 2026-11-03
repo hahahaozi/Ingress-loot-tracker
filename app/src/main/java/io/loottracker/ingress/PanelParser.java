@@ -274,13 +274,22 @@ public final class PanelParser {
         }
         flush(items, pending);
 
-        // 4) 词表纠错
+        // 4) 词表纠错 + 同一帧内去重
+        //    去重是必须的：ROI 之间有重叠（例如底部条 roi4 与「掉落浮动列」roi5 在 y≈80% 处相邻），
+        //    同一件物品会被两块 ROI 各读一次，不去重就会数量翻倍（ADR-038）。
+        java.util.Set<String> seenKeys = new java.util.LinkedHashSet<>();
         List<Item> fixed = new ArrayList<>(items.size());
         for (Item it : items) {
             if (it.name == null || it.name.length() < 2) {
                 continue;
             }
             String[] corrected = fixName(it.name);
+            String key = (it.level == null ? "" : it.level) + "|"
+                    + (it.count == null ? "" : it.count) + "|"
+                    + (corrected[0] == null ? "" : corrected[0]);
+            if (!seenKeys.add(key)) {
+                continue;
+            }
             fixed.add(new Item(it.level, it.count, corrected[0], it.name,
                     Boolean.parseBoolean(corrected[1])));
         }

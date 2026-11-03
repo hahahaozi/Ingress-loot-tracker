@@ -95,9 +95,29 @@ public final class HackIngest {
         }
 
         List<HackFrame> frames = new ArrayList<>();
+        // 结果页在真机只停 1~2 秒，实时探测容易踩空；但**帧已经录下来了**，
+        // 而且这些帧的 ROI 文本就在这儿，顺手捡一遍即可（不需要额外 OCR）。
+        // 见 ADR-038：这是"结果页太短"的兜底，不依赖探测时机。
+        List<HackContext.ResultPage> frameResults = new ArrayList<>();
         for (File f : files) {
             s.ocrFiles++;
             String text = new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8);
+            long frameTs = HackFrame.parseTs(f.getName());
+            if (sinceMs > 0 && frameTs > 0 && frameTs < sinceMs) {
+                continue;
+            }
+            if (frameTs > 0 && ResultPageReader.isResultPage(text)) {
+                int[] b = ResultPageReader.parseBonuses(text);
+                if (b[0] >= 0 || b[1] >= 0) {
+                    HackContext.ResultPage rp = new HackContext.ResultPage();
+                    rp.tsMs = frameTs;
+                    rp.state = "success";
+                    rp.glyphCount = -1;
+                    rp.hackingBonus = b[0];
+                    rp.speedBonus = b[1];
+                    frameResults.add(rp);
+                }
+            }
             HackFrame frame = HackFrame.fromOcr(f.getName(), text);
             if (frame != null) {
                 // 会话窗口：老帧不再参与归组（否则会重复入库，见 ADR-032）
@@ -111,7 +131,7 @@ public final class HackIngest {
 
         List<HackRecord> records = HackGrouper.group(frames, options);
         // M3：把采集期间顺带读到的门等级 / 结果页成绩按时间就近挂到记录上（ADR-028：只读不猜）
-        applyHackContext(records, ocrDir);
+        applyHackContext(records, ocrDir, frameResults);
         s.records = records.size();
         for (HackRecord r : records) {
             if (r.kind == HackRecord.Kind.DROP) {
@@ -150,14 +170,31 @@ public final class HackIngest {
      *
      * <p>元数据文件在 probe 目录（{@code frames/ocr} 的上两级）；找不到就什么都不做。</p>
      */
-    private static void applyHackContext(List<HackRecord> records, File ocrDir) {
+    private static void applyHackContext(List<HackRecord> records, File ocrDir,
+                                         List<HackContext.ResultPage> frameResults) {
         File frames = ocrDir == null ? null : ocrDir.getParentFile();
         File probe = frames == null ? null : frames.getParentFile();
         File ctxFile = probe == null ? null : new File(probe, "hack-context.json");
-        if (ctxFile == null || !ctxFile.isFile()) {
+        HackContext ctx = ctxFile != null && ctxFile.isFile()
+                ? HackContext.load(ctxFile) : new HackContext();
+        // 帧里捡到的结果页（实时探测没赶上时用这个兜底）；去重后并入上下文
+        if (frameResults != null) {
+            for (HackContext.ResultPage rp : frameResults) {
+                boolean dup = false;
+                for (HackContext.ResultPage ex : ctx.results) {
+                    if (Math.abs(ex.tsMs - rp.tsMs) <= 2000L) {
+                        dup = true;
+                        break;
+                    }
+                }
+                if (!dup) {
+                    ctx.results.add(rp);
+                }
+            }
+        }
+        if (ctx.results.isEmpty() && ctx.portalLevels.isEmpty()) {
             return;
         }
-        HackContext ctx = HackContext.load(ctxFile);
         for (HackRecord r : records) {
             if (r.kind != HackRecord.Kind.HACK || r.failed) {
                 continue;
