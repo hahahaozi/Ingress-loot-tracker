@@ -51,6 +51,15 @@ public final class HackGrouper {
 
     /** 物品集合重合度阈值：跨类型合并同一面板的门槛。 */
     private static final double OVERLAP_THRESHOLD = 0.8;
+    /**
+     * 同一个面板「被分成两列/两帧判成两类」的最长间隔（毫秒）。
+     *
+     * <p>2026-11-03 10:14 实测：奖励面板的标题被 ROI 边界切成「奖励三」+「品:」，
+     * 两帧分别被判成 BASE，于是 4 件物品被记成两条 {@code base=4} 的记录（原始掉落凭空翻倍）。
+     * 同一面板的两帧必然相邻且内容几乎相同，所以用「物品集合重合 + 秒级间隔」兜底合并。
+     * 同一座塔连续两次 hack 至少隔 5 分钟冷却，8 秒内不可能出现两座不同塔的相同掉落。</p>
+     */
+    private static final long SAME_PANEL_MS = 8_000L;
 
     private HackGrouper() {
     }
@@ -188,6 +197,12 @@ public final class HackGrouper {
             }
             if (ev.kind == HackFrame.Kind.BASE) {
                 if (pending != null) {
+                    // 同一面板被两帧各判一次 BASE（标题被切碎/读坏）：合并，不要建两条
+                    if (setOverlap(itemKeySet(pending.baseItems), itemKeySet(ev.items)) >= OVERLAP_THRESHOLD
+                            && ev.tsMs - pending.startedAtMs <= SAME_PANEL_MS) {
+                        pending.closedAtMs = ev.tsMs;
+                        continue;
+                    }
                     hacks.add(pending);
                 }
                 HackRecord r = new HackRecord();
@@ -202,6 +217,18 @@ public final class HackGrouper {
                 pending = r;
             } else if (ev.kind == HackFrame.Kind.BONUS) {
                 if (pending != null) {
+                    // 同一面板被分列误判：BASE 与紧随其后的 BONUS 物品几乎相同 →
+                    // 这些物品属于**奖励面板**，不能既算原始掉落又算画符奖励（翻倍）。
+                    if (setOverlap(itemKeySet(pending.baseItems), itemKeySet(ev.items)) >= OVERLAP_THRESHOLD
+                            && ev.tsMs - pending.startedAtMs <= SAME_PANEL_MS) {
+                        pending.baseItems = new ArrayList<>();
+                        pending.bonusItems = ev.items;
+                        pending.closedAtMs = ev.tsMs;
+                        pending.association = "ordered";
+                        hacks.add(pending);
+                        pending = null;
+                        continue;
+                    }
                     pending.bonusItems = ev.items;
                     pending.closedAtMs = ev.tsMs;
                     pending.association = "ordered";

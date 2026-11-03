@@ -158,6 +158,24 @@ public final class PanelParser {
      * 实测把无人机控制条的「召回」当成了门名，凭空多出一次 hack。这里只拦**整串完全等于**
      * 这些文案的情况——门名里含有这些词（如「移动迷宫」）仍然允许。</p>
      */
+    /**
+     * 界面文案（不是门名）。**按子串匹配**：OCR 常把同一句读错一个字。
+     *
+     * <p>实测（2026-11-03 10:08）：无人机控制条 {@code 召回 / 遥控机画面 / 移动} 被读成
+     * {@code 召回 / 遥挖机画面 / 59:41 / 移动}——「控」读成「挖」，集合精确匹配漏掉，
+     * 于是控制条被当成门名，凭空造出一条 {@code portal=遥挖机画面 base=1} 的假记录。</p>
+     */
+    private static boolean isChrome(String normalized) {
+        // ① 与原来一致：整串精确命中（避免「移动」「攻击」之类词出现在门名里被误杀）
+        if (CHROME_WORDS.contains(normalized)) {
+            return true;
+        }
+        // ② 无人机控制条只做**短名单子串**匹配：实测「遥控机画面」会被读成「遥挖机画面」，
+        //    精确匹配漏掉后它就成了门名，凭空造出一条假记录。
+        return normalized.contains("遥控") || normalized.contains("遥挖")
+                || normalized.contains("摇控") || normalized.contains("选择目标");
+    }
+
     private static final java.util.Set<String> CHROME_WORDS = new java.util.HashSet<>(java.util.Arrays.asList(
             "召回", "遥控", "遥控机画面", "移动", "倒计时", "返回", "确认", "取消",
             "完成", "重做", "物品栏", "攻击", "状态", "绑定", "充能", "入侵",
@@ -266,7 +284,23 @@ public final class PanelParser {
             fixed.add(new Item(it.level, it.count, corrected[0], it.name,
                     Boolean.parseBoolean(corrected[1])));
         }
-        return new Result(type, detectMode(rawText), header, fixed);
+        // 5) 标题被分列切碎时的补救（2026-11-03 10:14 实测）：
+        //    卡片标题「奖励物品:」被 ROI 边界切成 roi2 的「奖励三」+ roi3 的「品:」，
+        //    于是这张 BONUS 面板被判成 BASE，画符奖励被算进「原始掉落」。
+        PanelType finalType = type;
+        String finalHeader = header;
+        if (finalType != PanelType.BONUS && finalType != PanelType.BOUNTY) {
+            String all = normalize(rawText);
+            boolean bonusHint = all.contains("奖励物品") || all.contains("获得物品")
+                    || (all.contains("奖励") && (all.contains("物品") || all.contains("品:")));
+            if (bonusHint && !fixed.isEmpty()) {
+                finalType = PanelType.BONUS;
+                if (finalHeader.isEmpty() || isChrome(normalize(finalHeader))) {
+                    finalHeader = "奖励物品:";
+                }
+            }
+        }
+        return new Result(finalType, detectMode(rawText), finalHeader, fixed);
     }
 
     /**
@@ -391,9 +425,18 @@ public final class PanelParser {
         if (n.isEmpty()) {
             return null;
         }
+        // 注意顺序：标题判定必须在「界面文案排除」之前，
+        // 否则 CHROME_WORDS 里的「奖励物品」会先被子串匹配排除掉，BONUS 永远判不出来。
+        if (n.contains("奖励物品") || n.contains("获得物品") || n.contains("bonus")
+                || n.contains("gained")) {
+            return "BONUS";
+        }
+        if (n.contains("已申领") || n.contains("bountyclaimed") || n.contains("小目标")) {
+            return "BOUNTY";
+        }
         // 界面文案（不是门名）。无人机控制条上的「召回 / 遥控 / 移动」曾整条被当成门名，
         // 凭空造出一次 hack（实测：calibrate 后的 ROI 把底栏文字切进标题区导致）。
-        if (CHROME_WORDS.contains(n)) {
+        if (isChrome(n)) {
             return null;
         }
         // 物品名被误读成标题（实测「三量塔护盾」被当成门名，凭空造出一次 hack）。
@@ -421,6 +464,9 @@ public final class PanelParser {
         if (header.matches("^[\\d\\s\\.:#,/-]+.*")) {
             return null;
         }
+        // 短噪声（实测「LX 8」「EX 1」「L3 A」）这里**不拦**：
+        // 一旦在标题解析阶段返回 null，标题就会顺延到下一行（实测顺延成「ADA/-」），
+        // 反而造出一条假 hack。统一交给 HackFrame 的门名健全性检查处理（见 P_BAD_HEADER_NOISE）。
         // 传送门名：至少 2 个字符且不含时间串
         if (header.length() >= 2 && !header.matches(".*\\d{2}:\\d{2}.*")) {
             return "BASE";

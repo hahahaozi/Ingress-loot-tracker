@@ -1,4 +1,8 @@
+import io.loottracker.ingress.HackFrame;
+import io.loottracker.ingress.HackGrouper;
+import io.loottracker.ingress.HackRecord;
 import io.loottracker.ingress.PanelParser;
+import java.util.List;
 
 /**
  * 面板判据回归（真机样本）。
@@ -54,6 +58,34 @@ public final class PanelCheck {
             + "[roi3] \n"
             + "[roi4] 2,500 / 2,500";
 
+    /** 2026-11-03 10:08 无人机控制条帧：roi1 空，roi4 是「召回/遥控机画面(读成遥挖机画面)/移动」。 */
+    private static final String DRONE_BAR =
+            "[roi1] \n"
+            + "[roi2] LX 8\n"
+            + "[roi3] \n"
+            + "[roi4] 共振器\n召回\n遥控机画面\n59:41\n移动";
+
+    /** 2026-11-03 10:08 真面板：门名 + 两件原始掉落。 */
+    private static final String REAL_BASE =
+            "[roi1] 小区涼亭\n"
+            + "[roi2] L8x1 XMP 能量炮\n"
+            + "[roi3] L8x3共振器\n"
+            + "[roi4] 召回\n遥控机画面\n59:39\n移动";
+
+    /** 2026-11-03 10:08 真面板：奖励物品 + 三件画符奖励。 */
+    private static final String REAL_BONUS =
+            "[roi1] 奖励物品:\n"
+            + "[roi2] WL8x1破甲弹\nL7x1共振报器\n"
+            + "[roi3] AL8x1 XMP能量炮\n"
+            + "[roi4] 召回\n遥挖机画面\n59:37\n移动";
+
+    /** 2026-11-03 10:14 标题被 ROI 边界切成「奖励三」+「品:」的奖励面板。 */
+    private static final String SPLIT_BONUS =
+            "[roi1] \n"
+            + "[roi2] 奖励三\nx1 Portal Key\nAL4x1XMP 能量炮\n"
+            + "[roi3] 品:\nL3x1破甲弹\n守L3x2共振器\n"
+            + "[roi4] (O>2.407 四100\n2,507 /2,500\nV 11/2\n动能储存胶囊就绪";
+
     public static void main(String[] args) {
         int bad = 0;
 
@@ -97,6 +129,38 @@ public final class PanelCheck {
         String countOnly = "[roi1] 奖励物品:\n[roi2] x1 能量塔护盾\n[roi3] x2 共振器";
         PanelParser.Result co = PanelParser.parse(countOnly);
         bad += expect("只有 xN 也能解析物品", co.items.size() >= 2, true);
+
+        // 6) 无人机控制条不能被当成门名（2026-11-03 10:08 造出假记录 portal=遥挖机画面 base=1）
+        //    标题解析阶段仍会给出「LX 8」，真正的拦截在 HackFrame 的门名健全性检查里，
+        //    所以断言「整帧被判成非 hack 起点」。
+        HackFrame droneFrame = HackFrame.fromOcr("frame_20261103_100804_983.roi.ocr.txt", DRONE_BAR);
+        bad += expect("控制条帧不是 hack 起点",
+                droneFrame == null || droneFrame.kind == HackFrame.Kind.UNKNOWN, true);
+
+        // 7) 标题被 ROI 切成「奖励三」+「品:」时仍要判成 BONUS（否则奖励被算进原始掉落）
+        PanelParser.Result split = PanelParser.parse(SPLIT_BONUS);
+        bad += expect("裂开的标题仍判 BONUS", split.type == PanelParser.PanelType.BONUS, true);
+        bad += expect("裂开标题的奖励面板解析出 ≥3 件", split.items.size() >= 3, true);
+
+        // 8) 真机那一对（门名面板 + 奖励面板）必须并成一条：BASE 2 件 + BONUS 3 件
+        List<HackFrame> pair = new java.util.ArrayList<>();
+        HackFrame f1 = HackFrame.fromOcr("frame_20261103_100806_642.roi.ocr.txt", REAL_BASE);
+        HackFrame f2 = HackFrame.fromOcr("frame_20261103_100808_802.roi.ocr.txt", REAL_BONUS);
+        if (f1 != null) {
+            pair.add(f1);
+        }
+        if (f2 != null) {
+            pair.add(f2);
+        }
+        List<HackRecord> recs = HackGrouper.group(pair, HackGrouper.Options.DEFAULTS);
+        bad += expect("一对面板归成 1 条记录", recs.size() == 1, true);
+        if (recs.size() == 1) {
+            HackRecord r = recs.get(0);
+            bad += expect("原始掉落 2 件", r.baseCount() == 2, true);
+            bad += expect("画符奖励 3 件", r.bonusCount() == 3, true);
+            bad += expect("门名=小区涼亭", "小区涼亭".equals(r.portalName), true);
+            bad += expect("关联=ordered", "ordered".equals(r.association), true);
+        }
 
         System.out.println(bad == 0 ? "PanelCheck: PASS" : "PanelCheck: FAIL " + bad);
         System.exit(bad == 0 ? 0 : 1);

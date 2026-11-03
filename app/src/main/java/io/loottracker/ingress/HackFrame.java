@@ -55,6 +55,16 @@ public final class HackFrame {
 
     private static final Pattern P_BAD_HEADER_LEVEL = Pattern.compile("(?i)L\\s*\\d");
     private static final Pattern P_BAD_HEADER_COUNT = Pattern.compile("(?i)x\\s*\\d");
+    /**
+     * 门名位置的「等级噪声」：一两个字母 + 数字（可选尾字母），如 {@code LX 8} / {@code L3 A} / {@code PL3A}。
+     *
+     * <p>2026-11-03 10:08 实测：无人机控制条帧的 roi2 只有 {@code LX 8}，被当成门名 →
+     * 凭空造出 {@code portal=遥挖机画面 base=1} 的假记录。放在这里而不是
+     * {@code PanelParser.classifyHeader}：标题解析阶段一旦拒绝，标题会**顺延到下一行**
+     * （实测顺延成 {@code ADA/-}），比不拒绝更糟。</p>
+     */
+    private static final Pattern P_BAD_HEADER_NOISE =
+            Pattern.compile("(?i)^[a-z]{1,3}\\s*\\d{1,3}\\s*[a-z]?$");
 
     /**
      * 传送门信息卡上的距离行（实测形如 {@code 648.7 公里}）。
@@ -148,7 +158,8 @@ public final class HackFrame {
         while (header.startsWith("|")) {
             header = header.substring(1).trim();
         }
-        if (P_BAD_HEADER_LEVEL.matcher(header).find() || P_BAD_HEADER_COUNT.matcher(header).find()) {
+        if (P_BAD_HEADER_LEVEL.matcher(header).find() || P_BAD_HEADER_COUNT.matcher(header).find()
+                || P_BAD_HEADER_NOISE.matcher(header).matches()) {
             header = "";
         }
 

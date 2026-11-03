@@ -1547,6 +1547,12 @@ public class CaptureService extends Service {
             maybeAutoRecord(buffer, width, height, rowStride, pixelStride, nowMs);
             if (stage == Stage.PANEL_WATCH && !recording) {
                 panelWatchTick(nowMs);
+            } else if (stage == Stage.IDLE) {
+                // 门等级探测（M3-2）：门界面出现在「画符之前」，所以只能在待机阶段抓。
+                // 坑（2026-11-03）：这个方法早前**没有任何调用点**，是死代码，
+                // 于是 8:33 / 10:08 / 10:14 三轮采集一次 `portal level=` 都没打出来，
+                // `hack-context.json` 也从未生成。见 ADR-033。
+                probePortalLevel(nowMs);
             }
 
             framesProcessed++;
