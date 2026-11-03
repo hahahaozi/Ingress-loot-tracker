@@ -174,10 +174,10 @@ public final class CsvExporter {
             f[i++] = r.hackingBonusFinal >= 0 ? String.valueOf(r.hackingBonusFinal) : NA;
             f[i++] = r.speedBonusFinal >= 0 ? String.valueOf(r.speedBonusFinal) : NA;
         f[i++] = r.sqlCommandMode();
-        f[i++] = NA;                                   // speed_command
-        f[i++] = NA;                                   // key_command
-        f[i++] = NA;                                   // speed_command_status
-        f[i++] = NA;                                   // key_command_status
+        f[i++] = safeText(r.speedCommand);            // speed_command（M3-3）
+        f[i++] = safeText(r.keyCommand);              // key_command
+        f[i++] = safeText(r.speedCommandStatus);      // speed_command_status
+        f[i++] = safeText(r.keyCommandStatus);        // key_command_status
             f[i++] = r.portalLevelLow > 0 ? String.valueOf(r.portalLevelLow) : NA;
             f[i++] = r.portalLevelHigh > 0 ? String.valueOf(r.portalLevelHigh) : NA;
             f[i++] = safeText(r.portalLevelConfidence);

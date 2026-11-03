@@ -17,7 +17,7 @@ $out = Join-Path $root 'build\tools'
 $pureJava = @(
     'GlyphGrid', 'GlyphDetector', 'GlyphTable', 'GlyphStrokeReader',
     'PanelParser', 'ItemCatalog', 'HackFrame', 'HackRecord', 'HackGrouper',
-    'CsvExporter', 'AppInfo', 'ResultPageReader', 'HackContext'
+    'CsvExporter', 'AppInfo', 'ResultPageReader', 'HackContext', 'CommandVocab', 'CommandLog'
 )
 $appSrc = $pureJava | ForEach-Object {
     Join-Path $root "app/src/main/java/io/loottracker/ingress/$_.java"
@@ -57,6 +57,7 @@ Run-Check '矩阵配置不变量（16 项）' 'MatrixCheck' @()
 Run-Check '连续 10 次 hack 关联（真值构造）' 'AssocCheck' @()
 Run-Check '结果页/门等级解析（M3 样本）' 'ResultPageCheck' @()
 Run-Check '面板判据（浮动条 vs 真面板，真机样本）' 'PanelCheck' @()
+Run-Check '命令频道 4 词归类（M3-3）' 'CommandCheck' @()
 # 合成端到端：需要本地题库（不入库，没有就跳过）
 if (Test-Path 'captures/glyph-data/glyph_line.csv') {
     Run-Check '笔画识别合成端到端（142 个画符）' 'StrokeSynthCheck' @('captures/glyph-data', 'captures/synth-glyph')

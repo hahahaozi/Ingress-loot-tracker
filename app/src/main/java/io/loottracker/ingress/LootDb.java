@@ -26,7 +26,7 @@ import java.util.List;
 public final class LootDb extends SQLiteOpenHelper {
 
     public static final String DB_NAME = "loot.db";
-    public static final int DB_VERSION = 2;
+    public static final int DB_VERSION = 3;
 
     /**
      * 写进 {@code source_app_version} 的版本号。
@@ -146,6 +146,13 @@ public final class LootDb extends SQLiteOpenHelper {
             addColumnIfMissing(db, "hacking_bonus_final", "INTEGER");
             addColumnIfMissing(db, "speed_bonus_final", "INTEGER");
             addColumnIfMissing(db, "portal_level_source", "TEXT");
+        }
+        if (oldVersion < 3) {
+            // v3：命令频道（M3-3），两列命令 + 两列状态
+            addColumnIfMissing(db, "speed_command", "TEXT");
+            addColumnIfMissing(db, "key_command", "TEXT");
+            addColumnIfMissing(db, "speed_command_status", "TEXT");
+            addColumnIfMissing(db, "key_command_status", "TEXT");
         }
     }
 
@@ -267,6 +274,10 @@ public final class LootDb extends SQLiteOpenHelper {
         cv.put("portal_level_confidence", emptyToNull(r.portalLevelConfidence));
         cv.put("portal_level_conflict", r.portalLevelConflict ? 1 : null);
         cv.put("portal_level_source", emptyToNull(r.portalLevelSource));
+        cv.put("speed_command", emptyToNull(r.speedCommand));
+        cv.put("key_command", emptyToNull(r.keyCommand));
+        cv.put("speed_command_status", emptyToNull(r.speedCommandStatus));
+        cv.put("key_command_status", emptyToNull(r.keyCommandStatus));
     }
     private void insertRecord(SQLiteDatabase db, HackRecord r, String commandMode, String id) {
         ContentValues cv = new ContentValues();
@@ -305,7 +316,9 @@ public final class LootDb extends SQLiteOpenHelper {
         // M3 元数据也参与签名：否则「先入库记录、后补结果页/门等级」会被当成内容未变而跳过
         sb.append("m3|").append(r.hackState).append('|').append(r.hackGlyphCount).append('|')
                 .append(r.hackingBonus).append('|').append(r.speedBonus).append('|')
-                .append(r.portalLevelLow).append('|').append(r.portalLevelHigh).append('x');
+                .append(r.portalLevelLow).append('|').append(r.portalLevelHigh).append('|')
+                .append(r.speedCommand).append('|').append(r.keyCommand).append('|')
+                .append(r.speedCommandStatus).append('|').append(r.keyCommandStatus).append('x');
         return sb.toString();
     }
 
@@ -332,6 +345,7 @@ public final class LootDb extends SQLiteOpenHelper {
         // M3 元数据必须用**同样的格式**参与比较，否则库里那条永远对不上、每次都被判成「内容变了」
         try (Cursor c = db.query(TABLE_RECORD,
                 new String[]{"hack_state", "hack_glyph_count", "hacking_bonus", "speed_bonus",
+                        "speed_command", "key_command", "speed_command_status", "key_command_status",
                         "portal_level_low", "portal_level_high"},
                 "record_id = ?", new String[]{id}, null, null, null)) {
             if (c.moveToFirst()) {
@@ -340,7 +354,11 @@ public final class LootDb extends SQLiteOpenHelper {
                         .append(getIntOrMinus1(c, "hacking_bonus")).append('|')
                         .append(getIntOrMinus1(c, "speed_bonus")).append('|')
                         .append(getIntOrMinus1(c, "portal_level_low")).append('|')
-                        .append(getIntOrMinus1(c, "portal_level_high")).append('x');
+                        .append(getIntOrMinus1(c, "portal_level_high")).append('|')
+                        .append(nullToEmpty(getStringOrNull(c, "speed_command"))).append('|')
+                        .append(nullToEmpty(getStringOrNull(c, "key_command"))).append('|')
+                        .append(nullToEmpty(getStringOrNull(c, "speed_command_status"))).append('|')
+                        .append(nullToEmpty(getStringOrNull(c, "key_command_status"))).append('x');
             }
         }
         return sb.toString();
@@ -470,6 +488,10 @@ public final class LootDb extends SQLiteOpenHelper {
         r.portalLevelConfidence = nullToEmpty(getStringOrNull(c, "portal_level_confidence"));
         r.portalLevelConflict = getIntOrMinus1(c, "portal_level_conflict") == 1;
         r.portalLevelSource = nullToEmpty(getStringOrNull(c, "portal_level_source"));
+        r.speedCommand = nullToEmpty(getStringOrNull(c, "speed_command"));
+        r.keyCommand = nullToEmpty(getStringOrNull(c, "key_command"));
+        r.speedCommandStatus = nullToEmpty(getStringOrNull(c, "speed_command_status"));
+        r.keyCommandStatus = nullToEmpty(getStringOrNull(c, "key_command_status"));
         return r;
     }
 

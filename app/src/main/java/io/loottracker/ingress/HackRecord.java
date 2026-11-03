@@ -90,6 +90,12 @@ public final class HackRecord {
     public String portalLevelConfidence = "";
     public boolean portalLevelConflict;
     public String portalLevelSource = "";
+    /** M3-3 命令频道：速度类命令（simple / complex），空 = 没观测到。 */
+    public String speedCommand = "";
+    /** M3-3 命令频道：钥匙类命令（requestKey / noKey），空 = 没观测到。 */
+    public String keyCommand = "";
+    public String speedCommandStatus = "";
+    public String keyCommandStatus = "";
 
     /** 从数据库读回时缓存的 id；新建记录时为空，由 {@link #recordId()} 现算。 */
     String _recordId;
@@ -151,7 +157,11 @@ public final class HackRecord {
             .append(",\n  \"glyph_status\": \"").append(glyphStatus()).append('"')
             .append(",\n  \"portal_level_low\": ").append(portalLevelLow)
             .append(",\n  \"portal_level_high\": ").append(portalLevelHigh)
-            .append(",\n  \"portal_level_source\": \"").append(portalLevelSource).append("\"");
+            .append(",\n  \"portal_level_source\": \"").append(portalLevelSource).append('"')
+            .append(",\n  \"speed_command\": \"").append(speedCommand).append('"')
+            .append(",\n  \"key_command\": \"").append(keyCommand).append('"')
+            .append(",\n  \"speed_command_status\": \"").append(speedCommandStatus).append('"')
+            .append(",\n  \"key_command_status\": \"").append(keyCommandStatus).append('"');
         return toJsonInner(meta.toString());
     }
 

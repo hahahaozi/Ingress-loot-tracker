@@ -177,6 +177,9 @@ public final class HackIngest {
         File ctxFile = probe == null ? null : new File(probe, "hack-context.json");
         HackContext ctx = ctxFile != null && ctxFile.isFile()
                 ? HackContext.load(ctxFile) : new HackContext();
+        // 命令频道时间线（M3-3）：与 hack-context.json 同目录
+        File cmdFile = probe == null ? null : new File(probe, "commands.json");
+        CommandLog cmdLog = CommandLog.load(cmdFile);
         // 帧里捡到的结果页（实时探测没赶上时用这个兜底）；去重后并入上下文
         if (frameResults != null) {
             for (HackContext.ResultPage rp : frameResults) {
@@ -200,6 +203,25 @@ public final class HackIngest {
             // 实测 13:34 那次只有「奖励物品」卡片，被归成 DROP，结果页 10%/0% 就白白丢掉了。
             if (r.failed) {
                 continue;
+            }
+            // M3-3：命令频道（出现时机在画符之前，60 s 内最近的一条）
+            CommandLog.Entry cmd = cmdLog.nearest(r.startedAtMs, 60_000L);
+            if (r.kind == HackRecord.Kind.DROP) {
+                r.speedCommandStatus = "notApplicable";
+                r.keyCommandStatus = "notApplicable";
+            } else if (cmd == null) {
+                r.speedCommandStatus = "noCommandObserved";
+                r.keyCommandStatus = "noCommandObserved";
+            } else if (cmd.kind == CommandVocab.Kind.UNKNOWN) {
+                r.speedCommandStatus = "unresolved";
+                r.keyCommandStatus = "unresolved";
+            } else {
+                String key = CommandVocab.keyCommand(cmd.kind);
+                String spd = CommandVocab.speedCommand(cmd.kind);
+                r.keyCommand = key;
+                r.speedCommand = spd;
+                r.keyCommandStatus = key.isEmpty() ? "noCommandObserved" : "confirmed";
+                r.speedCommandStatus = spd.isEmpty() ? "noCommandObserved" : "confirmed";
             }
             int level = ctx.portalLevelFor(r.startedAtMs);
             if (level > 0) {

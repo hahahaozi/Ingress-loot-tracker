@@ -235,6 +235,24 @@ public class CaptureService extends Service {
     private long lastPanelHitMs;
     /** 最近一次结果页探测的时刻。 */
     private long lastResultProbeMs;
+    /** 命令频道（M3-3）：检测到后视为「仍在屏幕上」的截止时刻。 */
+    private long commandModeUntilMs;
+    /** 命令频道标题探测的节流时刻。 */
+    private long lastCommandTitleProbeMs;
+    /** 命令频道笔画读取的节流时刻。 */
+    private long lastCommandStrokeMs;
+    /** 最近一次成功记下命令的时刻（冷却用）。 */
+    private long lastCommandRecordedMs;
+    /** 复用的整帧像素缓冲（避免每 700ms 分配 14MB）。 */
+    private int[] commandPixels;
+    /** 标题探测间隔（毫秒）。 */
+    private static final long COMMAND_TITLE_PROBE_MS = 2000L;
+    /** 命令频道「仍在」的宽限（毫秒）：标题消失后还可能停一会儿。 */
+    private static final long COMMAND_MODE_IDLE_MS = 12000L;
+    /** 笔画读取间隔（毫秒）。 */
+    private static final long COMMAND_STROKE_MS = 700L;
+    /** 记下一条命令后的冷却（毫秒），避免同一次画被连读多次。 */
+    private static final long COMMAND_COOLDOWN_MS = 8000L;
     /** 最近一次「看到结果页」的时刻（含只有动画没数字的情况）。 */
     private long lastResultPageSeenMs;
     /** 本轮是否已经拿到结果页百分比（拿到就不再高频重试）。 */
@@ -1048,6 +1066,101 @@ public class CaptureService extends Service {
         return dir == null ? null : new File(dir, "hack-context.json");
     }
 
+    /** probe 目录下的命令频道时间线（M3-3）。 */
+    private File commandsFile() {
+        File dir = ProbeReport.probeDir(this);
+        return dir == null ? null : new File(dir, "commands.json");
+    }
+
+    /** 命令频道是否还在屏幕上（检测到后一段时间内视为仍在）。 */
+    private boolean commandChannelActive(long nowMs) {
+        return commandModeUntilMs > 0L && nowMs < commandModeUntilMs;
+    }
+
+    /** 探「命令频道」标题（窄带 OCR，2 s 一次）。 */
+    private void probeCommandChannel(long nowMs) {
+        if (nowMs - lastCommandTitleProbeMs < COMMAND_TITLE_PROBE_MS) {
+            return;
+        }
+        lastCommandTitleProbeMs = nowMs;
+        final Bitmap bmp;
+        try {
+            bmp = buildBitmapFromCache();
+        } catch (Throwable t) {
+            return;
+        }
+        if (bmp == null) {
+            return;
+        }
+        List<float[]> rects = new ArrayList<>();
+        rects.add(new float[]{0.15f, 0.040f, 0.85f, 0.100f});
+        recognizeRegions(bmp, rects, 0, new StringBuilder(), 0, 0L, new ProbeOcr.Callback() {
+            @Override
+            public void onDone(ProbeOcr.Result r) {
+                String t = r.text == null ? "" : r.text.replace("[roi1]", "");
+                if (t.contains("命令频道") || t.contains("命令頻道") || t.contains("COMMAND")) {
+                    commandModeUntilMs = SystemClock.elapsedRealtime() + COMMAND_MODE_IDLE_MS;
+                    lastCommandStrokeMs = 0L;
+                    appendEvent("command channel detected");
+                }
+            }
+
+            @Override
+            public void onError(Throwable t) {
+                // 下一拍再试
+            }
+        });
+    }
+
+    /** 命令频道里读笔画 → 4 个指令词之一（M3-3）。 */
+    private void commandStrokeTick(long nowMs) {
+        if (nowMs - lastCommandStrokeMs < COMMAND_STROKE_MS) {
+            return;
+        }
+        if (nowMs - lastCommandRecordedMs < COMMAND_COOLDOWN_MS) {
+            return;
+        }
+        lastCommandStrokeMs = nowMs;
+        final Bitmap bmp;
+        try {
+            bmp = buildBitmapFromCache();
+        } catch (Throwable t) {
+            return;
+        }
+        if (bmp == null || glyphLayout == null) {
+            return;
+        }
+        final int fw = bmp.getWidth();
+        final int fh = bmp.getHeight();
+        if (commandPixels == null || commandPixels.length != fw * fh) {
+            commandPixels = new int[fw * fh];
+        }
+        try {
+            bmp.getPixels(commandPixels, 0, fw, 0, 0, fw, fh);
+        } catch (Throwable t) {
+            return;
+        }
+        GlyphStrokeReader.Result stroke =
+                GlyphStrokeReader.read(commandPixels, fw, fh, glyphLayout, null);
+        if (stroke == null || stroke.visited.size() < 2) {
+            return;
+        }
+        CommandVocab.Kind kind = CommandVocab.classify(stroke.visited, stroke.edges);
+        if (kind == CommandVocab.Kind.UNKNOWN) {
+            appendEvent("command stroke? edges=" + stroke.edges);
+            return;
+        }
+        CommandLog.Entry e = new CommandLog.Entry();
+        e.tsMs = System.currentTimeMillis();
+        e.kind = kind;
+        e.status = "confirmed";
+        CommandLog.append(commandsFile(), e);
+        appendEvent("command " + kind.name() + " " + CommandVocab.describe(kind)
+                + " g=" + CommandVocab.nodesOf(kind) + " edges=" + stroke.edges);
+        lastCommandRecordedMs = nowMs;
+        commandModeUntilMs = nowMs + 1500L;
+    }
+
     private void saveHackContext() {
         hackContext.save(hackContextFile());
     }
@@ -1613,7 +1726,17 @@ public class CaptureService extends Service {
 
             FrameStats stats = analyzeFrame(buffer, width, height, rowStride, pixelStride);
             cacheLatestFrame(buffer, rowStride, pixelStride, width, height);
-            maybeAutoRecord(buffer, width, height, rowStride, pixelStride, nowMs);
+            // 命令频道（M3-3）画在同一个 11 点阵上：不先判断的话会被 auto-record 当成一次 hack。
+            boolean cmdActive = commandChannelActive(nowMs);
+            if (!cmdActive && !recording) {
+                probeCommandChannel(nowMs);
+                cmdActive = commandChannelActive(nowMs);
+            }
+            if (cmdActive && !recording) {
+                commandStrokeTick(nowMs);
+            } else {
+                maybeAutoRecord(buffer, width, height, rowStride, pixelStride, nowMs);
+            }
             if (stage == Stage.PANEL_WATCH && !recording) {
                 panelWatchTick(nowMs);
             } else if (stage == Stage.GLYPH) {
