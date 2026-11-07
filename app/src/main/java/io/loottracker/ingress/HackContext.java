@@ -21,8 +21,15 @@ public final class HackContext {
 
     /** 最多保留多少条（防止文件无限增长）。 */
     public static final int MAX_ENTRIES = 200;
-    /** 门等级最多回看多久（毫秒）：画符前必然刚开过门界面。 */
-    public static final long PORTAL_LEVEL_MAX_AGE_MS = 180_000L;
+    /**
+     * 门等级最多回看多久（毫秒）。
+     *
+     * <p>所有者 2026-11-07 口径：**取最后一次识别到的门**。
+     * 不是"最近 3 分钟内"，而是"这次 hack 之前最近读到的那一个"——
+     * 因为玩家可能先在别的塔前停留、再走过来 hack，路上读数会刷掉多次；
+     * 只要它出现在 hack 之前，就用最后那一次。这里留 20 分钟上限只为挡住隔夜数据。</p>
+     */
+    public static final long PORTAL_LEVEL_MAX_AGE_MS = 20L * 60L * 1000L;
     /** 结果页允许比记录结束晚多久（毫秒）。 */
     public static final long RESULT_MAX_LAG_MS = 120_000L;
 
@@ -86,8 +93,9 @@ public final class HackContext {
         int best = -1;
         long bestTs = Long.MIN_VALUE;
         for (PortalLevel p : portalLevels) {
-            if (p.tsMs <= hackStartMs && p.tsMs - (hackStartMs - PORTAL_LEVEL_MAX_AGE_MS) >= 0
-                    && p.tsMs > bestTs) {
+            // 「最后一次识别到的门」：hack 之前、且在 20 分钟内，取时间最大的一条
+            if (p.tsMs <= hackStartMs && p.tsMs > bestTs
+                    && hackStartMs - p.tsMs <= PORTAL_LEVEL_MAX_AGE_MS) {
                 best = p.level;
                 bestTs = p.tsMs;
             }
