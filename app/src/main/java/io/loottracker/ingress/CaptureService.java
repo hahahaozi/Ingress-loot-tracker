@@ -1328,7 +1328,8 @@ public class CaptureService extends Service {
             // 空笔迹、以及「某个指令画到一半」的中间态都不记（实测 COMPLEX 会先出现 [3-4,3-5]）
             if (!stroke.edges.isEmpty() && !CommandVocab.isPartialOfAny(stroke.edges)) {
                 appendEvent("command unresolved edges=" + stroke.edges);
-            }
+                appendEvent("command unresolved edges=" + stroke.edges + " visited=" + stroke.visited);
+                saveLatestFrame();   // 留现场图，便于事后核对节点编号
             return;
         }
         CommandLog.Entry e = new CommandLog.Entry();
@@ -1336,6 +1337,8 @@ public class CaptureService extends Service {
         e.kind = kind;
         e.status = "confirmed";
         CommandLog.append(commandsFile(), e);
+        // 调试：把被经过的节点顺序也记下来，节点编号对不上时一眼能看出来
+        appendEvent("command nodes visited=" + stroke.visited);
         appendEvent("command " + kind.name() + " " + CommandVocab.describe(kind)
                 + " g=" + CommandVocab.nodesOf(kind) + " edges=" + stroke.edges);
         lastCommandRecordedMs = nowMs;
