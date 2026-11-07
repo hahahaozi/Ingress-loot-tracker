@@ -138,6 +138,8 @@ public final class HackIngest {
         List<HackRecord> ordered = new ArrayList<>(records);
         ordered.sort(java.util.Comparator.comparingLong(x -> x.startedAtMs));
         long consumedThroughMs = 0L;
+        // 结果页也是一次性的：连续两次 hack 间隔 <60 s 时，不能让同一条结果页挂两次
+        java.util.Set<Long> usedResultTs = new java.util.HashSet<>();
         for (HackRecord r : ordered) {
             if (r.kind == HackRecord.Kind.DROP) {
                 s.drops++;
@@ -175,6 +177,29 @@ public final class HackIngest {
      *
      * <p>元数据文件在 probe 目录（{@code frames/ocr} 的上两级）；找不到就什么都不做。</p>
      */
+    /**
+     * 取结果页并**标记为已用**：同一张结果页不能挂到两条记录上
+     * （实测 23:38 与 23:39 两次 hack 相隔 44 s，宽窗口下会共用同一条）。
+     */
+    private static HackContext.ResultPage pickUnusedResult(HackContext ctx, long startMs,
+                                                          long closedMs, long lookBackMs,
+                                                          java.util.Set<Long> used) {
+        java.util.List<HackContext.ResultPage> pool = new java.util.ArrayList<>();
+        for (HackContext.ResultPage rp : ctx.results) {
+            if (used.contains(rp.tsMs)) {
+                continue;
+            }
+            pool.add(rp);
+        }
+        HackContext tiny = new HackContext();
+        tiny.results.addAll(pool);
+        HackContext.ResultPage best = tiny.resultFor(startMs, closedMs, lookBackMs);
+        if (best != null) {
+            used.add(best.tsMs);
+        }
+        return best;
+    }
+
     private static void applyHackContext(List<HackRecord> records, File ocrDir,
                                          List<HackContext.ResultPage> frameResults) {
         File frames = ocrDir == null ? null : ocrDir.getParentFile();
@@ -206,6 +231,8 @@ public final class HackIngest {
         List<HackRecord> ordered = new ArrayList<>(records);
         ordered.sort(java.util.Comparator.comparingLong(x -> x.startedAtMs));
         long consumedThroughMs = 0L;
+        // 结果页也是一次性的：连续两次 hack 间隔 <60 s 时，不能让同一条结果页挂两次
+        java.util.Set<Long> usedResultTs = new java.util.HashSet<>();
         for (HackRecord r : ordered) {
             // DROP（录制从中间开始、没抓到原始面板）同样要挂门等级/结果页：
             // 实测 13:34 那次只有「奖励物品」卡片，被归成 DROP，结果页 10%/0% 就白白丢掉了。
@@ -246,8 +273,9 @@ public final class HackIngest {
                 r.portalLevelSource = "portalScreen";
             }
             // DROP 记录的时间基准是「面板出现」，结果页比它早 5~10 s，前视窗要放宽
-            long lookBack = r.kind == HackRecord.Kind.DROP ? 60_000L : 2_000L;
-            HackContext.ResultPage rp = ctx.resultFor(r.startedAtMs, r.closedAtMs, lookBack);
+            long lookBack = 60_000L;   // 结果页总比面板早出现（实测早 7 s），一律放宽
+            HackContext.ResultPage rp = pickUnusedResult(ctx, r.startedAtMs, r.closedAtMs,
+                    lookBack, usedResultTs);
             if (rp != null) {
                 if (rp.state != null && !rp.state.isEmpty()) {
                     r.hackState = rp.state;

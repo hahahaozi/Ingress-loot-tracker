@@ -262,6 +262,8 @@ public class CaptureService extends Service {
     private long sessionSinceMs;
     /** M3：采集期间顺带读到的门等级与结果页成绩（按时间戳就近挂到记录上）。 */
     private final HackContext hackContext = new HackContext();
+    /** hack-context.json 是否已载入过（重启后要接着追加，不能覆盖历史）。 */
+    private boolean hackContextLoaded;
     private long lastPortalProbeMs;
     private int panelProbeTicks;
     /** 门等级探测间隔（毫秒）：门界面会停留几秒，2 s 足够。 */
@@ -1339,7 +1341,34 @@ public class CaptureService extends Service {
         commandModeUntilMs = nowMs + 1500L;
     }
 
+    /**
+     * 首次使用时把 hack-context.json 里的历史读回来。
+     *
+     * <p>坑（2026-11-08 实测）：服务重启后 {@code hackContext} 是空对象，
+     * 第一次保存就把整个文件**覆盖**成只剩新数据——之前的门等级/结果页/符格全丢，
+     * 重新归组时老记录的门等级变成 -1。所以必须先 load 再追加。</p>
+     */
+    private void ensureHackContextLoaded() {
+        if (hackContextLoaded) {
+            return;
+        }
+        hackContextLoaded = true;
+        try {
+            File f = hackContextFile();
+            if (f == null || !f.isFile()) {
+                return;
+            }
+            HackContext old = HackContext.load(f);
+            hackContext.portalLevels.addAll(old.portalLevels);
+            hackContext.results.addAll(old.results);
+            hackContext.glyphSlots.addAll(old.glyphSlots);
+        } catch (Throwable t) {
+            Log.w(TAG, "load hack context failed", t);
+        }
+    }
+
     private void saveHackContext() {
+        ensureHackContextLoaded();
         hackContext.save(hackContextFile());
     }
 
