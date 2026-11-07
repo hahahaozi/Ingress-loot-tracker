@@ -233,6 +233,11 @@ public final class HackIngest {
                     r.speedCommandStatus = cmd.sawUnresolved ? "unresolved" : "noCommandObserved";
                 }
             }
+            // hack_glyph_count 以**提示屏**为准（ADR-045）：结果页那排符格爆光粘连数不准
+            int slots = ctx.glyphSlotsFor(r.startedAtMs);
+            if (slots > 0) {
+                r.hackGlyphCount = slots;
+            }
             int level = ctx.portalLevelFor(r.startedAtMs);
             if (level > 0) {
                 r.portalLevelLow = level;

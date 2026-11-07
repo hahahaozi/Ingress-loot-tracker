@@ -279,6 +279,8 @@ public class CaptureService extends Service {
     private long lastCommandStrokeMs;
     /** 最近一次成功记下命令的时刻（冷却用）。 */
     private long lastCommandRecordedMs;
+    /** 本次 hack 是否已在提示屏数过符格（每次 hack 只数一次）。 */
+    private boolean slotCountedThisHack;
     /** 复用的整帧像素缓冲（避免每 700ms 分配 14MB）。 */
     private int[] commandPixels;
     /** 标题探测间隔（毫秒）。 */
@@ -544,6 +546,7 @@ public class CaptureService extends Service {
         sessionSinceMs = System.currentTimeMillis();
         lastResultPageSeenMs = 0L;
         resultBonusCaptured = false;
+        slotCountedThisHack = false;
 
         ProbeState state = ProbeState.get();
         state.recording = true;
@@ -563,6 +566,7 @@ public class CaptureService extends Service {
         sessionSinceMs = System.currentTimeMillis();
         lastResultPageSeenMs = 0L;
         resultBonusCaptured = false;
+        slotCountedThisHack = false;
         ProbeState state = ProbeState.get();
         state.recording = true;
         state.recordedFrames = 0;
@@ -1187,6 +1191,40 @@ public class CaptureService extends Service {
         }
         ring.clear();
         appendEvent("ring flushed " + n + " frames (" + reason + ")");
+    }
+
+    /**
+     * 从提示屏数符格（「开始！⬡⬡⬡⬡」那一排六边形）。
+     *
+     * <p>实测带：y 11.5%~19%（再宽会把「开始！」和倒计时卷进来，数成 3 格）；
+     * 亮度阈值 150（暗紫外框也能过阈值）。结果写进 HackContext，归组时挂到记录上。</p>
+     */
+    private void countSlotsFromPromptScreen() {
+        final Bitmap bmp;
+        try {
+            bmp = buildBitmapFromCache();
+        } catch (Throwable t) {
+            return;
+        }
+        if (bmp == null) {
+            return;
+        }
+        final int w = bmp.getWidth();
+        final int h = bmp.getHeight();
+        int[] pixels = new int[w * h];
+        try {
+            bmp.getPixels(pixels, 0, w, 0, 0, w, h);
+        } catch (Throwable t) {
+            return;
+        }
+        int n = ResultPageReader.slotCountInBand(pixels, w, h, 0.115, 0.190, 150);
+        if (n < 2 || n > 6) {
+            appendEvent("prompt slots? n=" + n + "（忽略）");
+            return;
+        }
+        hackContext.addGlyphSlots(System.currentTimeMillis(), n);
+        saveHackContext();
+        appendEvent("prompt slots=" + n);
     }
 
     /** probe 目录下的命令频道时间线（M3-3）。 */
@@ -1933,6 +1971,12 @@ public class CaptureService extends Service {
             if (stage == Stage.PANEL_WATCH && !recording) {
                 panelWatchTick(nowMs);
             } else if (stage == Stage.GLYPH) {
+                // 提示屏（「开始！⬡⬡⬡⬡」）在画符前 1~3 s 出现，是 hack_glyph_count 的权威来源
+                // （结果页那排符格会爆光粘连，数不准，见 ADR-045）。
+                if (!slotCountedThisHack && recording && recordedFrames >= 3) {
+                    slotCountedThisHack = true;
+                    countSlotsFromPromptScreen();
+                }
                 // 结果页在符阵结束后 0~1 s 出现，但「符阵消失」要等 GLYPH_GONE_MS(3.4 s) 才判定，
                 // 那时结果页常常已经翻过去了（实测 11:46 那次 results 为空）。
                 // 所以录制期间只要 800 ms 没再看到符阵，就先开始探结果页（小 ROI，1.5 s 一次）。

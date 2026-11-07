@@ -58,8 +58,45 @@ public final class HackContext {
         public int speedBonus = -1;
     }
 
+    /** 提示屏上的符格数（「开始！⬡⬡⬡⬡」那一排六边形）。 */
+    public static final class GlyphSlots {
+        public long tsMs;
+        public int count;
+
+        public GlyphSlots() {
+        }
+
+        public GlyphSlots(long tsMs, int count) {
+            this.tsMs = tsMs;
+            this.count = count;
+        }
+    }
+
     public final List<PortalLevel> portalLevels = new ArrayList<>();
     public final List<ResultPage> results = new ArrayList<>();
+    /** hack_glyph_count 的来源：提示屏符格数（ADR-045）。 */
+    public final List<GlyphSlots> glyphSlots = new ArrayList<>();
+
+    public void addGlyphSlots(long tsMs, int count) {
+        if (count <= 0) {
+            return;
+        }
+        glyphSlots.add(new GlyphSlots(tsMs, count));
+        trim(glyphSlots);
+    }
+
+    /** 取 hack 开始前最近一次的提示屏符格数；没有返回 -1。 */
+    public int glyphSlotsFor(long hackStartMs) {
+        int best = -1;
+        long bestTs = Long.MIN_VALUE;
+        for (GlyphSlots s : glyphSlots) {
+            if (s.tsMs <= hackStartMs && s.tsMs > bestTs && hackStartMs - s.tsMs <= 180_000L) {
+                best = s.count;
+                bestTs = s.tsMs;
+            }
+        }
+        return best;
+    }
 
     public void addPortalLevel(long tsMs, int level) {
         if (level <= 0) {
@@ -164,6 +201,14 @@ public final class HackContext {
                     .append(",\"speedBonus\":").append(r.speedBonus)
                     .append('}');
         }
+        sb.append("],\"glyphSlots\":[");
+        for (int i = 0; i < glyphSlots.size(); i++) {
+            GlyphSlots s = glyphSlots.get(i);
+            if (i > 0) {
+                sb.append(',');
+            }
+            sb.append("{\"ts\":").append(s.tsMs).append(",\"count\":").append(s.count).append('}');
+        }
         sb.append("]}");
         return sb.toString();
     }
@@ -179,6 +224,8 @@ public final class HackContext {
      */
     private static final Pattern PORTAL_ENTRY =
             compileOrNull("\\{\"ts\":(\\d+),\"level\":(\\d+)\\}");
+    private static final Pattern SLOT_ENTRY =
+            compileOrNull("\\{\"ts\":(\\d+),\"count\":(\\d+)\\}");
     private static final Pattern RESULT_ENTRY = compileOrNull(
             "\\{\"ts\":(\\d+),\"state\":\"([^\"]*)\",\"glyphCount\":(-?\\d+),"
                     + "\"hackingBonus\":(-?\\d+),\"speedBonus\":(-?\\d+)\\}");
@@ -208,6 +255,14 @@ public final class HackContext {
             try {
                 ctx.portalLevels.add(new PortalLevel(Long.parseLong(p.group(1)),
                         Integer.parseInt(p.group(2))));
+            } catch (NumberFormatException ignored) {
+                // 跳过坏条目
+            }
+        }
+        Matcher s = SLOT_ENTRY == null ? null : SLOT_ENTRY.matcher(json);
+        while (s != null && s.find()) {
+            try {
+                ctx.addGlyphSlots(Long.parseLong(s.group(1)), Integer.parseInt(s.group(2)));
             } catch (NumberFormatException ignored) {
                 // 跳过坏条目
             }

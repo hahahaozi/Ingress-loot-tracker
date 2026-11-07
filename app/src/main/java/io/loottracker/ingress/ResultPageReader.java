@@ -41,11 +41,31 @@ public final class ResultPageReader {
      * @return 数出来的个数，识别不出返回 -1
      */
     public static int slotCount(int[] argb, int width, int height) {
+        return slotCountInBand(argb, width, height, SLOT_TOP, SLOT_BOTTOM);
+    }
+
+    /**
+     * 指定纵向范围数符格（用来数「开始！⬡⬡⬡⬡」提示屏上的六边形个数）。
+     *
+     * <p>提示屏的六边形比结果页的符格大得多、彼此分得更开，所以复用同一套
+     * 「阈值 + 连通域 + 按 x 聚类」逻辑就够；只是纵向范围不同。</p>
+     *
+     * @param top    起始比例（0~1）
+     * @param bottom 结束比例（0~1）
+     */
+    public static int slotCountInBand(int[] argb, int width, int height,
+                                      double top, double bottom) {
+        return slotCountInBand(argb, width, height, top, bottom, SLOT_LUM);
+    }
+
+    /** 同上，可指定亮度阈值（提示屏的暗色六边形需要更低的阈值）。 */
+    public static int slotCountInBand(int[] argb, int width, int height,
+                                      double top, double bottom, int lumThreshold) {
         if (argb == null || width <= 0 || height <= 0) {
             return -1;
         }
-        int y0 = (int) (height * SLOT_TOP);
-        int y1 = (int) (height * SLOT_BOTTOM);
+        int y0 = (int) (height * top);
+        int y1 = (int) (height * bottom);
         if (y1 <= y0) {
             return -1;
         }
@@ -61,7 +81,7 @@ public final class ResultPageReader {
                 int g = (p >> 8) & 0xFF;
                 int b = p & 0xFF;
                 int lum = (r * 299 + g * 587 + b * 114) / 1000;
-                if (lum >= SLOT_LUM) {
+                if (lum >= lumThreshold) {
                     mask[y * w + x] = true;
                     bright++;
                 }
