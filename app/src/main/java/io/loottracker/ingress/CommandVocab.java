@@ -134,6 +134,29 @@ public final class CommandVocab {
         return k == Kind.SIMPLE || k == Kind.COMPLEX;
     }
 
+    /**
+     * 这组边是不是「某个已知指令的一部分」（画到一半）。
+     *
+     * <p>实测 00:18:16 画 COMPLEX 时先出现 {@code [3-4, 3-5]}，再过半秒补上 {@code 5-6}；
+     * 中间那一下会被判成 UNKNOWN 并打一条 unresolved 日志。它其实只是还没画完，
+     * 不该记成"画了不认识的形状"。</p>
+     */
+    public static boolean isPartialOfAny(Set<String> edges) {
+        if (edges == null || edges.isEmpty()) {
+            return false;
+        }
+        for (Kind k : Kind.values()) {
+            if (k == Kind.UNKNOWN) {
+                continue;
+            }
+            Set<String> want = edgeSet(k);
+            if (want.containsAll(edges)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** 词 → {@code key_command} 列的值（不是钥匙类命令就返回空串）。 */
     public static String keyCommand(Kind k) {
         switch (k) {

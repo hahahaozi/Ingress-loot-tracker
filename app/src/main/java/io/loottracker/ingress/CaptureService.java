@@ -1325,7 +1325,8 @@ public class CaptureService extends Service {
         }
         CommandVocab.Kind kind = CommandVocab.classify(stroke.visited, stroke.edges);
         if (kind == CommandVocab.Kind.UNKNOWN) {
-            if (!stroke.edges.isEmpty()) {
+            // 空笔迹、以及「某个指令画到一半」的中间态都不记（实测 COMPLEX 会先出现 [3-4,3-5]）
+            if (!stroke.edges.isEmpty() && !CommandVocab.isPartialOfAny(stroke.edges)) {
                 appendEvent("command unresolved edges=" + stroke.edges);
             }
             return;
