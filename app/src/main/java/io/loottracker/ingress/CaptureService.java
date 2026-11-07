@@ -284,7 +284,7 @@ public class CaptureService extends Service {
     /** 标题探测间隔（毫秒）。 */
     private static final long COMMAND_TITLE_PROBE_MS = 1000L;
     /** 命令频道「仍在」的宽限（毫秒）：标题消失后还可能停一会儿。 */
-    private static final long COMMAND_MODE_IDLE_MS = 12000L;
+    private static final long COMMAND_MODE_IDLE_MS = 3000L;
     /** 笔画读取间隔（毫秒）。 */
     private static final long COMMAND_STROKE_MS = 400L;
     /** 记下一条命令后的冷却（毫秒），避免同一次画被连读多次。 */
@@ -1221,7 +1221,9 @@ public class CaptureService extends Service {
             @Override
             public void onDone(ProbeOcr.Result r) {
                 String t = r.text == null ? "" : r.text.replace("[roi1]", "");
-                if (t.contains("命令频道") || t.contains("命令頻道") || t.contains("COMMAND")) {
+                boolean isChannel = t.contains("命令频道") || t.contains("命令頻道")
+                        || t.contains("COMMAND");
+                if (isChannel) {
                     commandModeUntilMs = SystemClock.elapsedRealtime() + COMMAND_MODE_IDLE_MS;
                     burstUntilMs = SystemClock.elapsedRealtime() + COMMAND_MODE_IDLE_MS;
                     lastCommandStrokeMs = 0L;
@@ -1233,6 +1235,11 @@ public class CaptureService extends Service {
                         appendEvent("record discarded: 命令频道");
                         handleRecordStop();
                     }
+                } else if (!t.trim().isEmpty() && commandModeUntilMs > 0L) {
+                    // 标题读得到、但不是「命令频道」→ 已离开命令频道，立刻退出模式，
+                    // 否则宽限期内的真 hack 会被一直跳过。
+                    commandModeUntilMs = 0L;
+                    appendEvent("command channel left");
                 }
             }
 
@@ -1278,7 +1285,9 @@ public class CaptureService extends Service {
         }
         CommandVocab.Kind kind = CommandVocab.classify(stroke.visited, stroke.edges);
         if (kind == CommandVocab.Kind.UNKNOWN) {
-            appendEvent("command stroke? edges=" + stroke.edges);
+            if (!stroke.edges.isEmpty()) {
+                appendEvent("command unresolved edges=" + stroke.edges);
+            }
             return;
         }
         CommandLog.Entry e = new CommandLog.Entry();
@@ -1910,7 +1919,9 @@ public class CaptureService extends Service {
                 captureRingFrame(nowMs);
             }
             boolean cmdActive = commandChannelActive(nowMs);
-            if (!cmdActive && !recording) {
+            if (!recording) {
+                // 命令模式期间也要继续探标题：否则宽限期内所有真正的 hack 都会被当成命令频道跳过
+                // （实测 11-07 21:55 那次整个 hack 都没录到）。
                 probeCommandChannel(nowMs);
                 cmdActive = commandChannelActive(nowMs);
             }

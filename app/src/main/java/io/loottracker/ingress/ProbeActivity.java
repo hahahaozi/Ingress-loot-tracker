@@ -52,6 +52,10 @@ public class ProbeActivity extends Activity {
     private static final int REQ_CAPTURE = 1101;
     private static final int REQ_NOTIFICATIONS = 1102;
     private static final long REFRESH_INTERVAL_MS = 500L;
+    /** 滚动容器：刷新状态时要保住滚动位置，否则往下滑会被"拽回顶部"。 */
+    private ScrollView scrollView;
+    /** 上一次渲染的状态文本：内容没变就不 setText（setText 会触发重新布局、把滚动位置清零）。 */
+    private String lastStatusText;
 
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
     private TextView statusView;
@@ -149,6 +153,7 @@ public class ProbeActivity extends Activity {
     private View buildContentView() {
         ScrollView scrollView = new ScrollView(this);
         scrollView.setFillViewport(true);
+        this.scrollView = scrollView;
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -851,7 +856,24 @@ public class ProbeActivity extends Activity {
         if (statusView == null) {
             return;
         }
-        statusView.setText(buildStatusText());
+        String text = buildStatusText();
+        // 内容没变就别 setText：500 ms 一次的 setText 会让 ScrollView 重新布局，
+        // 表现就是"往下滑会自动弹回最上面"（实测反馈的 bug）。
+        if (text.equals(lastStatusText)) {
+            return;
+        }
+        lastStatusText = text;
+        final int keepScrollY = scrollView == null ? 0 : scrollView.getScrollY();
+        statusView.setText(text);
+        if (scrollView != null && keepScrollY > 0) {
+            // 等这一帧布局完成再滚回去
+            scrollView.post(new Runnable() {
+                @Override
+                public void run() {
+                    scrollView.scrollTo(0, keepScrollY);
+                }
+            });
+        }
     }
 
     private String buildStatusText() {
