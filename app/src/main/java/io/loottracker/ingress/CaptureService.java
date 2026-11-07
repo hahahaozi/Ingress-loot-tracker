@@ -286,11 +286,11 @@ public class CaptureService extends Service {
     /** 复用的整帧像素缓冲（避免每 700ms 分配 14MB）。 */
     private int[] commandPixels;
     /** 标题探测间隔（毫秒）。 */
-    private static final long COMMAND_TITLE_PROBE_MS = 1000L;
+    private static final long COMMAND_TITLE_PROBE_MS = 500L;
     /** 命令频道「仍在」的宽限（毫秒）：标题消失后还可能停一会儿。 */
     private static final long COMMAND_MODE_IDLE_MS = 3000L;
     /** 笔画读取间隔（毫秒）。 */
-    private static final long COMMAND_STROKE_MS = 400L;
+    private static final long COMMAND_STROKE_MS = 250L;
     /** 记下一条命令后的冷却（毫秒），避免同一次画被连读多次。 */
     private static final long COMMAND_COOLDOWN_MS = 8000L;
     /** 最近一次「看到结果页」的时刻（含只有动画没数字的情况）。 */
