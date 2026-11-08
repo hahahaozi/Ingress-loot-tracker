@@ -102,6 +102,28 @@ public final class SettingsPrefs {
     }
 
     /* ------------------------------------------------------------------
+       M5 投屏范围：整屏还是允许用户改选「单个应用」
+       ------------------------------------------------------------------ */
+
+    private static final String KEY_ALLOW_SINGLE_APP = "allow_single_app_capture";
+
+    /**
+     * 是否允许投屏弹窗里改选「单个应用」。
+     *
+     * <p><b>默认开启</b>（所有者 2026-11-08 决定）：只录游戏更省电、也不碰其它应用的画面。</p>
+     *
+     * <p>代价要知道：选成别的应用时会「采集在跑但抓不到游戏画面」，很难排查——
+     * 所以设置里保留了「锁定整屏」的开关，出问题时切过去即可。</p>
+     */
+    public static boolean allowSingleAppCapture(Context context) {
+        return prefs(context).getBoolean(KEY_ALLOW_SINGLE_APP, true);
+    }
+
+    public static void setAllowSingleAppCapture(Context context, boolean on) {
+        prefs(context).edit().putBoolean(KEY_ALLOW_SINGLE_APP, on).apply();
+    }
+
+    /* ------------------------------------------------------------------
        M5-3 游戏前台检测：决定「不在游戏里时要不要暂停分析」
        ------------------------------------------------------------------ */
 

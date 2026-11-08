@@ -16,10 +16,11 @@ import android.widget.Toast;
  * 启动前台服务。之前这段逻辑只在探针页里，用户端主界面要用同一套——
  * 抄一份就会有两份会各自漂移的代码（尤其是 Android 14+ 的整屏/单应用选项）。
  *
- * <h3>那个 {@code createConfigForDefaultDisplay()}</h3>
- * Android 14+ 的投屏弹窗默认可以让用户选「单个应用」。一旦选成单应用，抓到的就不是游戏画面，
- * 而采集会「看起来在跑但什么都没读到」——非常难排查。所以这里**强制整屏**，
- * 把选择权收回（{@code createConfigForDefaultDisplay}）。
+ * <h3>整屏还是单个应用</h3>
+ * Android 14+ 的投屏弹窗可以让用户选「单个应用」。**默认交给用户选**（所有者决定：
+ * 只录游戏更省电、也不碰其它应用的画面）。代价是选成别的应用时会
+ * 「采集在跑却抓不到游戏画面」，所以设置里保留「锁定整屏」
+ * （{@code createConfigForDefaultDisplay}）作为排障开关。
  */
 public final class CaptureLauncher {
 
@@ -41,13 +42,16 @@ public final class CaptureLauncher {
                 throw new IllegalStateException("MediaProjectionManager 不可用");
             }
             Intent intent;
+            boolean allowSingle = SettingsPrefs.allowSingleAppCapture(activity);
             if (Build.VERSION.SDK_INT >= 34) {
-                intent = manager.createScreenCaptureIntent(
-                        MediaProjectionConfig.createConfigForDefaultDisplay());
+                // 默认整屏；开了「允许改选单个应用」才把选择权交给用户
+                intent = manager.createScreenCaptureIntent(allowSingle
+                        ? MediaProjectionConfig.createConfigForUserChoice()
+                        : MediaProjectionConfig.createConfigForDefaultDisplay());
             } else {
                 intent = manager.createScreenCaptureIntent();
             }
-            ProbeState.get().captureUserChoice = false;
+            ProbeState.get().captureUserChoice = allowSingle;
             activity.startActivityForResult(intent, REQ_CAPTURE);
         } catch (Throwable t) {
             toast(activity, "打开投屏授权失败：" + t.getMessage());

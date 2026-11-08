@@ -138,6 +138,27 @@ public final class SettingsActivity extends Activity {
         });
         root.addView(restoreRoi, marginTop(8));
 
+        // ---- 投屏范围 ----
+        root.addView(section("投屏范围"));
+        Button scope = new Button(this);
+        scope.setAllCaps(false);
+        scope.setText(SettingsPrefs.allowSingleAppCapture(this)
+                ? "当前：允许改选单个应用（默认）→ 点我锁定整屏"
+                : "当前：锁定整屏 → 点我改为可选择单个应用");
+        scope.setOnClickListener(v -> {
+            boolean on = !SettingsPrefs.allowSingleAppCapture(this);
+            SettingsPrefs.setAllowSingleAppCapture(this, on);
+            toast(on ? "已允许改选单个应用（注意：选错应用会抓不到游戏）" : "已改回整屏");
+            recreate();
+        });
+        root.addView(scope);
+        TextView scopeNote = new TextView(this);
+        scopeNote.setText("单个应用（默认）：只录游戏，省电也不碰其它应用的画面；"
+                + "但选成别的应用时会「采集在跑却抓不到游戏」，那时切回锁定整屏即可。");
+        scopeNote.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        scopeNote.setTextColor(Color.DKGRAY);
+        root.addView(scopeNote);
+
         // ---- M5-3 游戏前台检测 ----
         root.addView(section("游戏前台检测（省电）"));
         TextView detectDesc = new TextView(this);
