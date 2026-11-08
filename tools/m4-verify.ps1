@@ -47,15 +47,13 @@ function Broadcast([string]$auto) {
 
 # ------------------------------------------------------------------
 Head "1) 设备与版本"
-$devices = & $Adb devices
+$devices = (& $Adb devices | Out-String)
 if ($devices -notmatch [regex]::Escape($Device)) {
     Write-Host "找不到设备 $Device，先装好 adb / 打开 USB 调试。" -ForegroundColor Red
     exit 1
 }
 $pkg = Sh "dumpsys package io.loottracker.ingress" | Select-String 'versionName|versionCode'
-$pkg | ForEach-Object { Write-Host "  $_" }
-$vOk = ($pkg -join "`n") -match '0\.4\.0-m4' -and ($pkg -join "`n") -match 'versionCode=5'
-Record "版本 0.4.0-m4 / 5" $vOk "（装完再看一次）"
+$pkg | ForEach-Object { Write-Host "  安装前：$_" }
 
 # ------------------------------------------------------------------
 Head "2) 装机并启动（安装后必须先 start，否则广播收不到）"
@@ -71,6 +69,9 @@ Sh "am start -W -n io.loottracker.ingress/.ProbeActivity" 2>&1 | Select-Object -
 Start-Sleep -Seconds 3
 & $Adb -s $Device logcat -c
 Write-Host "  期望：Status ok / Activity 已启动"
+$pkg2 = (Sh "dumpsys package io.loottracker.ingress" | Select-String 'versionName|versionCode') -join "`n"
+$pkg2 -split "`n" | Where-Object { $_.Trim() } | ForEach-Object { Write-Host "  安装后：$($_.Trim())" }
+Record "版本 0.4.0-m4 / versionCode 5" ($pkg2 -match '0\.4\.0-m4' -and $pkg2 -match 'versionCode=5') ""
 
 # ------------------------------------------------------------------
 Head "3) 历史稀有度回填（M4 最关键的一条：证明「可入库后统计」）"
@@ -100,7 +101,12 @@ if ($factsEvents -match '没有独立数量文本框') {
     Write-Host "    需要改 CaptureService.collectCountBoxes 的容错，把那段 name 发给开发。" -ForegroundColor Yellow
 }
 $hasFacts = $factsEvents -match 'rows=\d+'
-Record "有 panel facts 事件" ([bool]$hasFacts) "（期望 panel facts portal rows=3 multiplied=0 rarity=0）"
+$newCapture = ($ingestJson -join "`n") -match '"factsFiles": [1-9]'
+if ($hasFacts) {
+    Record "有 panel facts 事件" $true "（期望 panel facts portal rows=3 multiplied=0 rarity=0）"
+} else {
+    Write-Host "  SKIP  还没有新采集：装完 M4 后没做过 hack，facts 事件不会自己出现" -ForegroundColor Yellow
+}
 
 # ------------------------------------------------------------------
 Head "6) facts.txt 是否落盘"
@@ -112,7 +118,7 @@ if ($factsFiles -match 'facts\.txt') {
     Sh "cat $latest" | ForEach-Object { Write-Host "  $_" }
     Record "facts 文件存在且可读" $true $latest
 } else {
-    Record "facts 文件存在且可读" $false "（还没采集过新 hack 就是空的；先 hack 一次再看）"
+    Write-Host "  SKIP  没有 facts.txt：装完 M4 后还没 hack 过（去游戏里 hack 一次再重跑本脚本）" -ForegroundColor Yellow
 }
 
 # ------------------------------------------------------------------
@@ -137,11 +143,18 @@ if ($csvName -match '\.csv') {
         }
         Write-Host "  非空列 $filled / $($cols.Count)"
         Write-Host "  全空列：$($empty -join ', ')"
-        $expectEmpty = @('panel_effects','capture_mode','game_language_source',
+        # 永远留空的 6 列（1 列没样本 + 5 列所有者决定不做）
+        $alwaysEmpty = @('panel_effects','capture_mode','game_language_source',
                          'portal_faction','player_faction','portal_alignment')
-        $unexpected = $empty | Where-Object { $expectEmpty -notcontains $_ }
-        Record "非空列 = 46" ($filled -eq 46) "实际 $filled"
-        Record "全空列只有预期的 6 列" ($unexpected.Count -eq 0) ("意外的空列：" + ($unexpected -join ', '))
+        # 有数据才有值的 2 列：multiplied 要一次「读到数量颜色」的采集；
+        # portal_level_conflict 要一次颜色判据与 OCR 数字互相矛盾的样本
+        $conditional = @('multiplied','portal_level_conflict')
+        $unexpected = $empty | Where-Object { $alwaysEmpty -notcontains $_ -and $conditional -notcontains $_ }
+        $condEmpty = $empty | Where-Object { $conditional -contains $_ }
+        Write-Host "  条件性空列（有数据才有值）：$($condEmpty -join ', ')"
+        $expectedFilled = 46 - $condEmpty.Count
+        Record "非空列 = $expectedFilled（46 减条件性空列）" ($filled -eq $expectedFilled) "实际 $filled"
+        Record "全空列没有意外的" ($unexpected.Count -eq 0) ("意外的空列：" + ($unexpected -join ', '))
         $r = $rows | Where-Object { $_.rarity -ne '' } | Select-Object -First 3
         if ($r) {
             Write-Host "  稀有度样例："

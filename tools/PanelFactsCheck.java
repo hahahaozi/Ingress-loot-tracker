@@ -53,6 +53,12 @@ public final class PanelFactsCheck {
                 PanelFacts.factsNameOf("frame_20261108_133058_004.roi.ocr.txt"));
         check("不是 OCR 文本 → null", null,
                 PanelFacts.factsNameOf("frame_20261108_133058_004.jpg"));
+        // 奖励面板文本故意 +1 s（归组排序用），facts 文件按 episode 原时刻存 → 必须能找到邻居
+        java.util.List<String> cand = PanelFacts.factsCandidates(
+                "frame_20261108_165054_477_e1_bonus.roi.ocr.txt");
+        check("奖励面板能回溯到 -1 s 的 facts 候选", Boolean.TRUE,
+                cand.contains("frame_20261108_165053_477_e1.facts.txt"));
+        check("候选第一个仍是原样", "frame_20261108_165054_477_e1.facts.txt", cand.get(0));
     }
 
     private static void roundTrip() throws Exception {

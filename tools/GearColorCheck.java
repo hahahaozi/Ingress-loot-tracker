@@ -134,6 +134,26 @@ public final class GearColorCheck {
             check(name + " 数量为白字（未倍率）", Boolean.FALSE,
                     GearColorReader.readQuantityColor(qb, 44, 40));
         }
+
+        // 兜底定位：数量文字被 OCR 粘成一段时拿不到锚点，改用**列几何**（M4 真机回归 16:11 暴露）
+        System.out.println("  --- 列几何兜底（不用数量文本框）---");
+        Object[][] byColumn = {
+                {"左列 Turret", 0, 1008, RarityCatalog.RARE},
+                {"右列 Multi-Hack", 1, 1008, RarityCatalog.COMMON},
+        };
+        for (Object[] c : byColumn) {
+            String name = (String) c[0];
+            int column = (Integer) c[1];
+            int centerY = (Integer) c[2];
+            String want = (String) c[3];
+            int[] rect = GearColorReader.rarityMeterRectByColumn(w, h, column, centerY);
+            if (rect == null) {
+                check(name + " 列几何矩形", "非空", "null");
+                continue;
+            }
+            int[] crop = GearColorReader.crop(frame, w, h, rect[0], rect[1], rect[2], rect[3]);
+            check(name + " 稀有度（列几何）", want, GearColorReader.readRarity(crop, rect[2], rect[3]));
+        }
     }
 
     // ------------------------------------------------------------------

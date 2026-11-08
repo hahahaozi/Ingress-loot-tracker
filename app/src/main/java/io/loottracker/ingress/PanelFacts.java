@@ -109,6 +109,61 @@ public final class PanelFacts {
      * <p>去掉 {@code .roi.ocr.txt}/{@code .ocr.txt}，再去掉 {@code _base}/{@code _bonus}。</p>
      */
     public static String factsNameOf(String ocrFileName) {
+        java.util.List<String> all = factsCandidates(ocrFileName);
+        return all.isEmpty() ? null : all.get(0);
+    }
+
+    /** 文件名里的时刻：{@code frame_20261108_165054_477}。 */
+    private static final java.util.regex.Pattern P_FRAME_TS =
+            java.util.regex.Pattern.compile("frame_(\\d{8})_(\\d{6})_(\\d{3})");
+
+    private static final java.text.SimpleDateFormat TS_FMT =
+            new java.text.SimpleDateFormat("yyyyMMdd_HHmmss_SSS", java.util.Locale.US);
+
+    /**
+     * 由面板文本文件名推出**所有可能**的 facts 文件名（按可信度排序）。
+     *
+     * <h3>为什么会有多个候选</h3>
+     * {@link CaptureService} 写奖励面板文本时故意把文件名时刻 <b>+1 s</b>，
+     * 好让归组时「原始面板」排在「奖励面板」前面；而 facts 文件是按 episode 的**原始时刻**存的。
+     * 于是 {@code frame_X_e1_bonus.roi.ocr.txt} 找不到 {@code frame_X_e1.facts.txt}
+     * ——实测 2026-11-08 16:50 那次，奖励面板 6 行的读数全部白读（{@code factsApplied} 只有 3）。
+     *
+     * <p>所以这里给出「原样 / −1 s / +1 s」三个候选，调用方按顺序试。
+     * 时刻能被解析时才有邻居；解析不了就只有原样那一个。</p>
+     */
+    public static java.util.List<String> factsCandidates(String ocrFileName) {
+        java.util.List<String> out = new java.util.ArrayList<>(3);
+        String stem = stemOf(ocrFileName);
+        if (stem == null) {
+            return out;
+        }
+        out.add(stem + ".facts.txt");
+        java.util.regex.Matcher m = P_FRAME_TS.matcher(stem);
+        if (!m.find()) {
+            return out;
+        }
+        try {
+            java.time.LocalDateTime t = java.time.LocalDateTime.parse(
+                    m.group(1) + m.group(2) + m.group(3),
+                    java.time.format.DateTimeFormatter.ofPattern("yyyyMMddHHmmssSSS",
+                            java.util.Locale.ROOT));
+            for (long shift : new long[]{-1000L, 1000L}) {
+                String name = "frame_" + TS_FMT.format(new java.util.Date(
+                        t.atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli() + shift))
+                        + "_e" + episodeSuffix(stem) + ".facts.txt";
+                if (!out.contains(name)) {
+                    out.add(name);
+                }
+            }
+        } catch (RuntimeException ignored) {
+            // 时刻解析不了就用原样那一个
+        }
+        return out;
+    }
+
+    /** 去掉扩展名与 {@code _base}/{@code _bonus}，留下 {@code frame_X_e3}。 */
+    private static String stemOf(String ocrFileName) {
         if (ocrFileName == null) {
             return null;
         }
@@ -125,7 +180,13 @@ public final class PanelFacts {
         } else if (base.endsWith("_bonus")) {
             base = base.substring(0, base.length() - "_bonus".length());
         }
-        return base + ".facts.txt";
+        return base;
+    }
+
+    /** 取 stem 里的 {@code _e<N>} 部分（没有就返回 {@code "1"}）。 */
+    private static String episodeSuffix(String stem) {
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("_e(\\d+)$").matcher(stem);
+        return m.find() ? m.group(1) : "1";
     }
 
     /** 写文件（覆盖）。行里所有字段都为空时也要写头，方便确认「这一帧确实读过、只是没读出来」。 */

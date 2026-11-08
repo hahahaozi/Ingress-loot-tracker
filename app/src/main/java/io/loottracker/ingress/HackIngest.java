@@ -107,6 +107,8 @@ public final class HackIngest {
         // 避免同一份文件读两遍。
         java.util.Map<String, java.util.Map<String, PanelFacts.Row>> factsCache =
                 new java.util.HashMap<>();
+        // 同一个 episode 的 base/bonus 共享一个 facts 文件，计数时按文件名去重
+        java.util.Set<String> countedFacts = new java.util.HashSet<>();
         // 结果页在真机只停 1~2 秒，实时探测容易踩空；但**帧已经录下来了**，
         // 而且这些帧的 ROI 文本就在这儿，顺手捡一遍即可（不需要额外 OCR）。
         // 见 ADR-038：这是"结果页太短"的兜底，不依赖探测时机。
@@ -136,7 +138,7 @@ public final class HackIngest {
                 if (sinceMs > 0 && frame.tsMs > 0 && frame.tsMs < sinceMs) {
                     continue;
                 }
-                attachFacts(frame, ocrDir, factsCache, s);
+                attachFacts(frame, ocrDir, factsCache, countedFacts, s);
                 frames.add(frame);
             }
         }
@@ -193,22 +195,27 @@ public final class HackIngest {
      */
     private static void attachFacts(HackFrame frame, File ocrDir,
                                     java.util.Map<String, java.util.Map<String, PanelFacts.Row>> cache,
-                                    Summary s) {
-        String factsName = PanelFacts.factsNameOf(frame.fileName);
-        if (factsName == null) {
-            return;
-        }
-        java.util.Map<String, PanelFacts.Row> facts = cache.get(factsName);
-        if (facts == null) {
-            File factsFile = new File(ocrDir, factsName);
-            facts = PanelFacts.load(factsFile);
-            cache.put(factsName, facts);
-            if (!facts.isEmpty()) {
-                s.factsFiles++;
+                                    java.util.Set<String> counted, Summary s) {
+        // 文件名可能有 ±1 s 的邻居（奖励面板文本故意 +1 s 好排序），所以按候选顺序找
+        java.util.Map<String, PanelFacts.Row> facts = null;
+        String usedName = null;
+        for (String candidate : PanelFacts.factsCandidates(frame.fileName)) {
+            java.util.Map<String, PanelFacts.Row> hit = cache.get(candidate);
+            if (hit == null) {
+                hit = PanelFacts.load(new File(ocrDir, candidate));
+                cache.put(candidate, hit);
+            }
+            if (!hit.isEmpty()) {
+                facts = hit;
+                usedName = candidate;
+                break;
             }
         }
-        if (facts.isEmpty()) {
+        if (facts == null || facts.isEmpty()) {
             return;
+        }
+        if (usedName != null && counted.add(usedName)) {
+            s.factsFiles++;
         }
         String panel;
         if (frame.kind == HackFrame.Kind.BONUS) {

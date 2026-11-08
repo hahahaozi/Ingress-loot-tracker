@@ -1679,10 +1679,6 @@ public class CaptureService extends Service {
     // M4：逐行像素读数（稀有度条 / 数量红字 / slot）
     // ------------------------------------------------------------------
 
-    /** 数量文本段：{@code x1} / {@code X2} / {@code ×3}。 */
-    private static final java.util.regex.Pattern P_COUNT_WORD =
-            java.util.regex.Pattern.compile("^x\\d+$");
-
     /**
      * 在**面板命中这一帧**上逐行读像素。
      *
@@ -1705,7 +1701,7 @@ public class CaptureService extends Service {
         final int fw = frame.getWidth();
         final int fh = frame.getHeight();
         // 一帧里所有「数量文本段」按阅读顺序排队，供物品行认领（每个只能用一次）
-        final java.util.List<CountBox> boxes = collectCountBoxes(lines);
+        final java.util.List<GearCountBoxes.Box> boxes = collectCountBoxes(lines);
         if (boxes.isEmpty()) {
             // ML Kit 有时把等级和数量并成一段（{@code L4x2}），这时认不出数量文本框，
             // 红字倍率与稀有度条都读不了——记一条事件，方便事后判断是不是 OCR 结构变了
@@ -1717,41 +1713,79 @@ public class CaptureService extends Service {
 
         // ---- 1) 逐行挂数量框 + 读色 ----
         int read = 0;
+        int noBox = 0;
         for (PanelParser.Item it : items) {
-            CountBox box = claim(boxes, it);
-            if (box == null || box.box == null) {
+            GearCountBoxes.Box box = claim(boxes, it);
+            String canonical = ItemCatalog.canonical(it.name);
+            boolean needMeter = RarityCatalog.needsPixelRead(canonical);
+
+            // 连数量段都没有（整行文字被并成一段、或名字没认出来）：只能靠列几何定位稀有度条
+            ProbeOcr.Line fallbackLine = (box == null || !box.isWholeCount())
+                    ? findItemLine(lines, it) : null;
+            if (box == null && (fallbackLine == null || !needMeter)) {
+                noBox++;
                 continue;
             }
+
             PanelFacts.Row row = new PanelFacts.Row();
             row.panel = panel;
             row.level = it.level == null ? "" : it.level;
             row.count = it.count == null ? "" : it.count;
             row.name = it.name == null ? "" : it.name;
 
-            // ① 红字倍率：只框住数量文字（等级 L4/L5 自带红/粉色，框大了必然误判）
-            Shot q = shot(frame, box.box.left, box.box.top,
-                    box.box.width(), box.box.height());
-            if (q != null) {
-                row.multiplied = GearColorReader.readQuantityColor(q.pixels, q.w, q.h);
+            int anchorX;
+            int anchorY;
+            if (box != null) {
+                // ① 红字倍率：只框住数量文字（等级 L4/L5 自带红/粉色，框大了必然误判）
+                //    带等级的物品必须拿到「整段就是数量」的干净框才读 —— 否则按比例裁出来的
+                //    区域可能扫到等级字形，红色 L4 会被误判成「命中倍率」。没有等级的物品
+                //    （mod / Portal Key）旁边没有彩色字形，按比例裁就够了。
+                boolean levelFree = it.level == null || it.level.isEmpty();
+                if (box.isWholeCount() || levelFree) {
+                    Shot q = shot(frame, box.qtyLeft(), box.top,
+                            box.qtyWidth(), box.height());
+                    if (q != null) {
+                        row.multiplied = GearColorReader.readQuantityColor(q.pixels, q.w, q.h);
+                        // 读到红字才留证：红字是所有者要统计的东西，事后必须能核对是不是误判
+                        if (Boolean.TRUE.equals(row.multiplied)) {
+                            dumpCrop(q, "qty", it.name, "red");
+                        }
+                    }
+                }
+                anchorX = box.centerX();
+                anchorY = box.centerY();
+            } else {
+                anchorX = fallbackLine.box.centerX();
+                anchorY = fallbackLine.box.centerY();
             }
 
             // ② 稀有度：只有多稀有度物品才有条可读
-            String canonical = ItemCatalog.canonical(it.name);
-            if (RarityCatalog.needsPixelRead(canonical)) {
-                int[] rect = GearColorReader.rarityMeterRect(fw, fh,
-                        box.box.left, box.box.centerY());
+            if (needMeter) {
+                int[] rect;
+                if (box != null && box.isWholeCount()) {
+                    // 整段就是数量 → 用它当锚点（最准）
+                    rect = GearColorReader.rarityMeterRect(fw, fh, box.qtyLeft(), anchorY);
+                } else {
+                    // 数量被并进一整行 / 根本没有 → 按列几何定位（斜条左右各留 ~20 px 余量）
+                    int column = anchorX < fw / 2f ? 0 : 1;
+                    rect = GearColorReader.rarityMeterRectByColumn(fw, fh, column, anchorY);
+                }
                 if (rect != null) {
                     Shot m = shot(frame, rect[0], rect[1], rect[2], rect[3]);
                     if (m != null) {
                         row.readRarity = GearColorReader.readRarity(m.pixels, m.w, m.h);
+                        // 读到值才留证：稀有度直接进 CSV，读错了是静默数据污染，必须可回查
+                        if (row.readRarity != null) {
+                            dumpCrop(m, "rarity", it.name, row.readRarity);
+                        }
                     }
                 }
             }
 
             // ③ slot：列由左右半屏定，行由竖向聚类定（见 assignSlots）
             row.slot = -1;      // 占位，稍后统一算
-            row.anchorX = box.box.centerX();
-            row.anchorY = box.box.centerY();
+            row.anchorX = anchorX;
+            row.anchorY = anchorY;
             mergeFact(panel.equals(LootDb.PANEL_BONUS) ? panelBonusFacts : panelBaseFacts, row);
             read++;
         }
@@ -1759,26 +1793,19 @@ public class CaptureService extends Service {
         // ---- 2) slot：按 anchorY 聚类出行号，行×2+列 ----
         assignSlots(panel.equals(LootDb.PANEL_BONUS) ? panelBonusFacts : panelBaseFacts, fw);
 
-        if (read > 0) {
-            appendEvent("panel facts " + panel + " rows=" + read
-                    + " multiplied=" + countTrue(panel.equals(LootDb.PANEL_BONUS)
-                    ? panelBonusFacts : panelBaseFacts)
-                    + " rarity=" + countRarity(panel.equals(LootDb.PANEL_BONUS)
-                    ? panelBonusFacts : panelBaseFacts));
+        java.util.Map<String, PanelFacts.Row> map = panel.equals(LootDb.PANEL_BONUS)
+                ? panelBonusFacts : panelBaseFacts;
+        if (read > 0 || noBox > 0) {
+            appendEvent("panel facts " + panel + " rows=" + read + "/" + items.size()
+                    + " boxes=" + boxes.size()
+                    + " multiplied=" + countTrue(map) + " rarity=" + countRarity(map));
         }
     }
 
-    /** 一个面板帧里收集到的「数量文本段」。 */
-    private static final class CountBox {
-        ProbeOcr.Line line;
-        ProbeOcr.Word word;
-        android.graphics.Rect box;
-        String digits;
-        boolean used;
-    }
-
-    private static java.util.List<CountBox> collectCountBoxes(java.util.List<ProbeOcr.Line> lines) {
-        java.util.List<CountBox> out = new java.util.ArrayList<>();
+    /** 数量段定位（纯 Java，逻辑与离线回归都在 {@link GearCountBoxes}）。 */
+    private static java.util.List<GearCountBoxes.Box> collectCountBoxes(
+            java.util.List<ProbeOcr.Line> lines) {
+        java.util.List<GearCountBoxes.Box> out = new java.util.ArrayList<>();
         for (ProbeOcr.Line line : lines) {
             if (line.words == null) {
                 continue;
@@ -1787,63 +1814,38 @@ public class CaptureService extends Service {
                 if (w.box == null) {
                     continue;
                 }
-                String norm = PanelParser.normalize(w.text);
-                // 去掉 OCR 常见的尾标点（{@code x1.} / {@code x2,}），否则匹配不上
-                norm = norm.replaceAll("[.,;:!?\\u3002\\uFF0C\\uFF1B\\uFF1A\\uFF01\\uFF1F]+$", "");
-                if (!P_COUNT_WORD.matcher(norm).matches()) {
-                    continue;
+                GearCountBoxes.Box box = GearCountBoxes.of(
+                        line.text, w.text, w.box.left, w.box.top, w.box.right, w.box.bottom);
+                if (box != null) {
+                    out.add(box);
                 }
-                CountBox cb = new CountBox();
-                cb.line = line;
-                cb.word = w;
-                cb.box = w.box;
-                cb.digits = norm.substring(1);
-                out.add(cb);
             }
         }
         return out;
     }
 
-    /**
-     * 给一件物品认领它的数量文本段。
-     *
-     * <p>优先「同一行里还出现了这个物品的名字或等级」的那一段——一个面板里 {@code x1}
-     * 可能有好几个，靠名字/等级才认得准；都对不上时退回「按阅读顺序取第一个没用过的同名数量」。</p>
-     */
-    private static CountBox claim(java.util.List<CountBox> boxes, PanelParser.Item it) {
-        String digits = digitsOf(it.count);
-        if (digits.isEmpty()) {
-            return null;
-        }
-        String name = PanelParser.normalize(it.name == null ? "" : it.name);
-        String level = PanelParser.normalize(it.level == null ? "" : it.level);
-        CountBox fallback = null;
-        for (CountBox b : boxes) {
-            if (b.used || !digits.equals(b.digits)) {
-                continue;
-            }
-            String lineNorm = PanelParser.normalize(b.line.text == null ? "" : b.line.text);
-            boolean nameHit = !name.isEmpty() && lineNorm.contains(name);
-            boolean levelHit = !level.isEmpty() && lineNorm.contains(level);
-            if (nameHit || levelHit) {
-                b.used = true;
-                return b;
-            }
-            if (fallback == null) {
-                fallback = b;
-            }
-        }
-        if (fallback != null) {
-            fallback.used = true;
-        }
-        return fallback;
+    /** 给一件物品认领数量段。 */
+    private static GearCountBoxes.Box claim(java.util.List<GearCountBoxes.Box> boxes,
+                                            PanelParser.Item it) {
+        return GearCountBoxes.claim(boxes, it.level, it.count, it.name);
     }
 
-    private static String digitsOf(String count) {
-        if (count == null || count.length() < 2) {
-            return "";
+    /** 找「这一行里出现了物品名或等级」的 OCR 行（没有数量文本框时用来取行中心 Y）。 */
+    private static ProbeOcr.Line findItemLine(java.util.List<ProbeOcr.Line> lines,
+                                              PanelParser.Item it) {
+        String name = PanelParser.normalize(it.name == null ? "" : it.name);
+        String level = PanelParser.normalize(it.level == null ? "" : it.level);
+        for (ProbeOcr.Line line : lines) {
+            if (line.box == null) {
+                continue;
+            }
+            String lineNorm = PanelParser.normalize(line.text == null ? "" : line.text);
+            if ((!name.isEmpty() && lineNorm.contains(name))
+                    || (!level.isEmpty() && lineNorm.contains(level))) {
+                return line;
+            }
         }
-        return PanelParser.normalize(count).substring(1);
+        return null;
     }
 
     /** 两帧读数必须一致；矛盾就置空（宁可不写，也不写错的）。 */
@@ -1928,6 +1930,55 @@ public class CaptureService extends Service {
         int[] pixels;
         int w;
         int h;
+    }
+
+    /**
+     * 把「读色依据」的那一小块存成 PNG（审计留证）。
+     *
+     * <p>为什么必须留：稀有度会直接写进 CSV 的 {@code rarity}，读错了是**静默的数据污染**，
+     * 而裁剪图只有采集那一帧才有。所以读到一个值就把当时的像素存下来，
+     * 事后 {@code adb pull} 回来放大看一眼就能判定对错。放在 {@code probe/rarity/}。</p>
+     */
+    private void dumpCrop(Shot s, String kind, String item, String verdict) {
+        if (s == null || s.pixels == null) {
+            return;
+        }
+        try {
+            File dir = new File(ProbeReport.probeDir(this), "rarity");
+            if (!dir.isDirectory() && !dir.mkdirs()) {
+                return;
+            }
+            Bitmap bmp = Bitmap.createBitmap(s.w, s.h, Bitmap.Config.ARGB_8888);
+            bmp.setPixels(s.pixels, 0, s.w, 0, 0, s.w, s.h);
+            java.text.SimpleDateFormat fmt =
+                    new java.text.SimpleDateFormat("yyyyMMdd_HHmmss_SSS", java.util.Locale.US);
+            String name = fmt.format(new java.util.Date()) + "_" + kind + "_"
+                    + safeFileName(item) + "_" + verdict + "_" + s.w + "x" + s.h + ".png";
+            File out = new File(dir, name);
+            try (java.io.FileOutputStream fos = new java.io.FileOutputStream(out)) {
+                bmp.compress(Bitmap.CompressFormat.PNG, 100, fos);
+            }
+            bmp.recycle();
+        } catch (Throwable t) {
+            Log.w(TAG, "dump crop failed", t);
+        }
+    }
+
+    /** 文件名里只留安全字符（物品名是中文，保留字母/数字/中文，其余换成下划线）。 */
+    private static String safeFileName(String s) {
+        if (s == null || s.isEmpty()) {
+            return "unknown";
+        }
+        StringBuilder sb = new StringBuilder(s.length());
+        for (int i = 0; i < s.length() && sb.length() < 24; i++) {
+            char c = s.charAt(i);
+            if (Character.isLetterOrDigit(c)) {
+                sb.append(c);
+            } else {
+                sb.append('_');
+            }
+        }
+        return sb.length() == 0 ? "unknown" : sb.toString();
     }
 
     private static Shot shot(Bitmap bmp, int left, int top, int w, int h) {

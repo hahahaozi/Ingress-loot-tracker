@@ -90,7 +90,16 @@ public final class GearColorReader {
                 }
                 runs.add(new int[]{start, x - 1});
             }
-            // 只有恰好 3 段才算「这一行三根都在」；2 段或 4 段（图标残影、被裁掉一根）整行跳过
+            // 只有恰好 3 段才算「这一行三根都在」；2 段（被裁掉一根）整行跳过。
+            // 多于 3 段时取**最宽的 3 段**：实测右列的裁剪框右缘会扫进卡片分隔线的
+            // 5 px 残影，那一行就成了 4 段（2026-11-08 16:11 真机回归暴露），
+            // 而真正的斜条每根有 11~12 px，按宽度就能把残影筛掉。
+            if (runs.size() > 3) {
+                runs.sort((p, q) -> Integer.compare(q[1] - q[0], p[1] - p[0]));
+                java.util.List<int[]> keep = new java.util.ArrayList<>(runs.subList(0, 3));
+                keep.sort((p, q) -> Integer.compare(p[0], q[0]));
+                runs = keep;
+            }
             if (runs.size() != 3) {
                 continue;
             }
@@ -305,6 +314,32 @@ public final class GearColorReader {
         int w = Math.max(12, Math.round(0.074f * frameW));
         int h = Math.max(10, Math.round(0.026f * frameH));
         int left = qtyLeft - w;
+        int top = rowCenterY - h / 2;
+        if (left < 0 || top < 0 || left + w > frameW || top + h > frameH) {
+            return null;
+        }
+        return new int[]{left, top, w, h};
+    }
+
+    /**
+     * 稀有度条矩形的**兜底定位**：按列几何算，不用数量文本框。
+     *
+     * <h3>什么时候需要它</h3>
+     * ML Kit 常把「图标噪声 + 等级 + 数量」粘成一段（实测 {@code 四L3x1}、{@code 深1/x1}、
+     * {@code L5x1共振器}），这时拿不到干净的数量文本框，也就没有锚点。
+     *
+     * <h3>为什么按列几何还敢用</h3>
+     * 面板卡片本身是**固定布局**：实测左列的斜条落在帧宽 13.2%~17.6%，
+     * 右列落在 59.1%~64.4%（1264 宽）。示范工程给的比例是 {@code 0.123 + 列×0.465}，
+     * 在这台机器上和实测几乎重合（差 4~12 px），而裁剪框有 94 px 宽、斜条只占 55 px，
+     * 两侧各有约 20 px 余量，所以偏几像素不影响「三根都在框里」。
+     *
+     * @param column 0 = 左列，1 = 右列
+     */
+    public static int[] rarityMeterRectByColumn(int frameW, int frameH, int column, int rowCenterY) {
+        int w = Math.max(12, Math.round(0.074f * frameW));
+        int h = Math.max(10, Math.round(0.026f * frameH));
+        int left = Math.round((0.123f + column * 0.465f) * frameW);
         int top = rowCenterY - h / 2;
         if (left < 0 || top < 0 || left + w > frameW || top + h > frameH) {
             return null;
