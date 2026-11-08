@@ -328,11 +328,48 @@ public class CaptureService extends Service {
     private static final long IDLE_INTERVAL_MS = 1000L;
     /** M5-3：游戏前台检测的查询间隔（3 s 足够——进游戏到能 hack 至少几秒）。 */
     private static final long FOREGROUND_CHECK_MS = 3000L;
+    /**
+     * M5-3：**连续这么久不在游戏才真正暂停**。
+     *
+     * <p>为什么必须有这个宽限（2026-11-08 18:04 真机事故）：Ingress 里一切系统浮层都会把
+     * 「前台包名」变成浮层自己——实测侧边栏 {@code com.coloros.smartsidebar}、
+     * 游戏助手 {@code com.oplus.games}、{@code com.android.systemui}（通知/音量条）。
+     * 一次 hack 的符阵只有 3~5 秒，整段落在暂停窗口里就**一条记录都录不到**。
+     * 浮层通常只停 1~3 秒，10 秒宽限能把它们吃掉，而真的退出游戏 10 秒后才省电，代价可接受。</p>
+     */
+    private static final long PAUSE_GRACE_MS = 10_000L;
+    /**
+     * M5-3：**游戏内浮层白名单**——出现在这些包名时视为「还在游戏里」。
+     *
+     * <p>宽容窗口之外的补充保险：某些浮层（竖屏侧边栏、游戏中心）可能停留很久。
+     * 换机型/换 ROM 时把新的浮层包名加到这里；不确定就先不加，靠宽限窗口兜。</p>
+     */
+    private static final String[] GAME_OVERLAY_PACKAGES = {
+            "com.coloros.smartsidebar",   // ColorOS 侧边栏
+            "com.oplus.games",            // 游戏助手 / 游戏空间
+            "com.coloros.gamespace",
+            "com.oplus.gamespace",
+    };
     /** M5-3：暂停态下空取帧的间隔（只为把缓冲区读掉，不做任何分析）。 */
     private static final long PAUSED_INTERVAL_MS = 2000L;
+    /**
+     * M5-3.5：待机阶段探「结果页」的间隔。
+     *
+     * <p>为什么需要：整条链路原来只有一个入口——<b>检测到符阵</b>（{@code GlyphDetector}）。
+     * 而「普通 hack」（直接点 HACK、跳过画符）**没有符阵**，于是不进 PANEL_WATCH、
+     * 永远不读面板、一条记录都不入库（2026-11-08 18:11/18:13 两次实测丢失）。
+     * 结果页（「入侵奖励」+「速度奖励」）是普通 hack 唯一的确定信号，所以待机时也要探。</p>
+     */
+    private static final long IDLE_RESULT_PROBE_MS = 2000L;
+    /** 结果页命中后多久内转面板监视（结果页之后紧跟掉落面板）。 */
+    private static final long IDLE_RESULT_TRIGGER_MS = 3000L;
     /** M5-3：游戏不在前台 → 暂停分析。 */
     private volatile boolean gamePaused;
     private long lastForegroundCheckMs;
+    /** M5-3：第一次发现「不在游戏」的时刻（宽限窗口计时）；0 = 当前在游戏里。 */
+    private long nonGameSinceMs;
+    /** M5-3.5：上次在待机阶段探结果页的时刻。 */
+    private long lastIdleResultProbeMs;
 
     /** 以下计数只在抓屏线程上读写。 */
     private long lastProcessedFrameMs;
@@ -739,18 +776,113 @@ public class CaptureService extends Service {
             appendEvent("glyph gone ms=" + (nowMs - lastGlyphSeenMs) + " -> PANEL_WATCH");
             autoRecordActive = false;
             handleRecordStop();
-            stage = Stage.PANEL_WATCH;
-            panelWatchStartMs = 0L;
-            lastPanelProbeMs = 0L;
-            panelHits = 0;
-            burstUntilMs = nowMs + BURST_SPAN_MS;
-            panelEpisode++;
-            panelBaseText = null;
-            panelBonusText = null;
-            panelEpisodeTs = 0L;
-            panelBaseFacts.clear();
-            panelBonusFacts.clear();
+            enterPanelWatch(nowMs, "glyph gone");
         }
+    }
+
+    /**
+     * 待机阶段探「这次 hack 要开始了没有」——普通 hack（不画符）的唯一入口。
+     *
+     * <h3>为什么要两路信号</h3>
+     * 画符 hack 有符阵当触发器；**普通 hack 什么都没有**，只能看界面上的确定文字：
+     * <ol>
+     *   <li><b>结果页</b>：{@code 入侵奖励} + {@code 速度奖励}（{@link ResultPageReader#isResultPage}）。</li>
+     *   <li><b>面板标题</b>：{@code 入侵:} / {@code 奖励物品:} / {@code 获得物品:}。
+     *       关键判据是**冒号**——地图上的「入侵」按钮没有冒号，实测面板标题是 {@code 入侵:}。</li>
+     * </ol>
+     * <p>实测（2026-11-08 18:24）只靠结果页没触发：普通 hack 的结果页可能根本不弹，
+     * 或者只闪 1 秒被抓空。所以标题这一路必须加上。</p>
+     *
+     * <p>一次 OCR 同时判两路，避免待机时跑两遍。</p>
+     */
+    /**
+     * 右列（{@code [roi3]} 之后）里有没有物品行 {@code L?xN}。
+     *
+     * <p>这是「掉落面板 vs 地图信息卡」的**结构**判据：面板是双列卡片，两列都排物品；
+     * 地图上的传送门信息卡只有左列。ROI 序号来自 {@link RoiPrefs} 的顺序
+     * （标题 / 左列 / 右列 / 底栏），换过 ROI 配置时这个判据会自动退化成不命中——
+     * 也就是宁可漏判也不误判。</p>
+     */
+    private static boolean rightColumnHasItems(String raw) {
+        if (raw == null) {
+            return false;
+        }
+        int i = raw.indexOf("[roi3]");
+        if (i < 0) {
+            return false;
+        }
+        int j = raw.indexOf("[roi4]", i);
+        String seg = j > i ? raw.substring(i, j) : raw.substring(i);
+        return java.util.regex.Pattern.compile("(?i)L\\s*\\d|(?i)x\\s*\\d")
+                .matcher(seg).find();
+    }
+
+    private void probeHackSignalInIdle(long nowMs) {
+        if (RoiPrefs.get(this).isEmpty()) {
+            return;
+        }
+        final Bitmap bmp;
+        try {
+            bmp = buildBitmapFromCache();
+        } catch (Throwable t) {
+            return;
+        }
+        if (bmp == null) {
+            return;
+        }
+        List<float[]> rects = parseRoi(RoiPrefs.get(this));
+        if (rects.isEmpty()) {
+            safeRecycle(bmp);
+            return;
+        }
+        recognizeRegions(bmp, rects, 0, new StringBuilder(), 0, 0L, new ProbeOcr.Callback() {
+            @Override
+            public void onDone(ProbeOcr.Result r) {
+                String raw = r.text == null ? "" : r.text;
+                String norm = PanelParser.normalize(raw);
+                boolean resultPage = ResultPageReader.isResultPage(raw);
+                boolean bonusTitle = norm.contains("奖励物品:") || norm.contains("获得物品:")
+                        || norm.contains("获取物品:");
+                // 普通 hack 的掉落面板**标题是门名**（实测 `薔薇长廊`），既没有「入侵:」也没有奖励标题。
+                // 所以用**结构**判据：双列布局——左列(roi2)与右列(roi3)里都有 `L?xN` 物品行。
+                // 地图上的传送门信息卡只有左列（右侧是空的），据此区分。
+                PanelParser.Result parsed = PanelParser.parse(raw);
+                boolean twoColumnItems = parsed.items.size() >= 2 && rightColumnHasItems(raw);
+                if (!resultPage && !bonusTitle && !twoColumnItems) {
+                    return;
+                }
+                String why = resultPage ? "结果页" : bonusTitle ? "奖励面板标题" : "双列物品行";
+                appendEvent("idle hack signal（" + why + "，无符阵）-> PANEL_WATCH");
+                enterPanelWatch(nowMs, why + " in idle");
+            }
+
+            @Override
+            public void onError(Throwable t) {
+                // 下一拍再试
+            }
+        });
+    }
+
+    /**
+     * 进入面板监视（唯一的入口方法）。
+     *
+     * <p>两条来路：① 符阵消失（画符 hack）；② 待机阶段看到结果页（普通 hack，无符阵）。
+     * 集中在这里是为了「进 PANEL_WATCH 必须做的初始化」只有一份——早前这些重置散在
+     * 符阵分支里，加第二条来路时极容易漏一两行（漏了会串上一次的文本/读数）。</p>
+     */
+    private void enterPanelWatch(long nowMs, String reason) {
+        stage = Stage.PANEL_WATCH;
+        panelWatchStartMs = 0L;
+        lastPanelProbeMs = 0L;
+        panelHits = 0;
+        burstUntilMs = nowMs + BURST_SPAN_MS;
+        panelEpisode++;
+        panelBaseText = null;
+        panelBonusText = null;
+        panelEpisodeTs = 0L;
+        panelBaseFacts.clear();
+        panelBonusFacts.clear();
+        appendEvent("-> PANEL_WATCH (" + reason + ")");
     }
 
     /**
@@ -2350,26 +2482,62 @@ public class CaptureService extends Service {
      */
     private void updateGamePaused(long nowMs) {
         if (recording || stage != Stage.IDLE) {
-            gamePaused = false;
+            // 正在吃帧，绝不暂停（检测滞后不该吃掉一次 hack）
+            if (gamePaused) {
+                gamePaused = false;
+                appendEvent("resume analysis (mid-hack)");
+            }
+            nonGameSinceMs = 0L;
             return;
         }
         String mode = SettingsPrefs.gameDetectMode(this);
         if (ForegroundWatcher.MODE_OFF.equals(mode)) {
             gamePaused = false;
+            nonGameSinceMs = 0L;
             return;
         }
         String fg = ForegroundWatcher.currentForeground(this);
         if (fg == null) {
-            gamePaused = false;      // 读不到就照常采（宁可费电，不可静默失效）
+            // 读不到就照常采：宁可费点电，也不能让采集静默停摆
+            if (gamePaused) {
+                gamePaused = false;
+                appendEvent("resume analysis (detect unavailable)");
+            }
+            nonGameSinceMs = 0L;
             return;
         }
-        boolean inGame = fg.equals(SettingsPrefs.gamePackage(this));
-        boolean shouldPause = !inGame;
-        if (shouldPause != gamePaused) {
-            gamePaused = shouldPause;
-            appendEvent(inGame ? "game in foreground -> resume analysis"
-                    : "game left (" + fg + ") -> pause analysis");
+        boolean inGame = fg.equals(SettingsPrefs.gamePackage(this)) || isGameOverlay(fg);
+        if (inGame) {
+            nonGameSinceMs = 0L;
+            if (gamePaused) {
+                gamePaused = false;
+                appendEvent("game in foreground -> resume analysis");
+            }
+            return;
         }
+        // 不在游戏：先开始计时，**连续超过宽限期**才真的暂停（系统浮层只停 1~3 秒）
+        if (nonGameSinceMs == 0L) {
+            nonGameSinceMs = nowMs;
+            appendEvent("not in game (" + fg + "), grace " + (PAUSE_GRACE_MS / 1000) + "s");
+            return;
+        }
+        if (!gamePaused && nowMs - nonGameSinceMs >= PAUSE_GRACE_MS) {
+            gamePaused = true;
+            appendEvent("game left (" + fg + ") -> pause analysis");
+        }
+    }
+
+    /** 这个包名是不是「游戏内浮层」（视为仍在游戏里）。 */
+    private static boolean isGameOverlay(String pkg) {
+        if (pkg == null) {
+            return false;
+        }
+        for (String p : GAME_OVERLAY_PACKAGES) {
+            if (p.equals(pkg)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private void handleImage(ImageReader reader) {
@@ -2477,6 +2645,11 @@ public class CaptureService extends Service {
                 // 于是 8:33 / 10:08 / 10:14 三轮采集一次 `portal level=` 都没打出来，
                 // `hack-context.json` 也从未生成。见 ADR-033。
                 probePortalLevel(nowMs);
+                // M5-3.5：普通 hack（不画符）没有符阵，靠「结果页 / 面板标题」兜底
+                if (nowMs - lastIdleResultProbeMs >= IDLE_RESULT_PROBE_MS) {
+                    lastIdleResultProbeMs = nowMs;
+                    probeHackSignalInIdle(nowMs);
+                }
             }
 
             framesProcessed++;
