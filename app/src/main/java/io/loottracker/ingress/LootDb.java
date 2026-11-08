@@ -318,7 +318,9 @@ public final class LootDb extends SQLiteOpenHelper {
                 .append(r.hackingBonus).append('|').append(r.speedBonus).append('|')
                 .append(r.portalLevelLow).append('|').append(r.portalLevelHigh).append('|')
                 .append(r.speedCommand).append('|').append(r.keyCommand).append('|')
-                .append(r.speedCommandStatus).append('|').append(r.keyCommandStatus).append('x');
+                .append(r.speedCommandStatus).append('|').append(r.keyCommandStatus).append('|')
+                .append(r.readStatus).append('|').append(r.readReason).append('|')
+                .append(r.portalLevelConflict ? 1 : 0).append('x');
         return sb.toString();
     }
 
@@ -346,6 +348,7 @@ public final class LootDb extends SQLiteOpenHelper {
         try (Cursor c = db.query(TABLE_RECORD,
                 new String[]{"hack_state", "hack_glyph_count", "hacking_bonus", "speed_bonus",
                         "speed_command", "key_command", "speed_command_status", "key_command_status",
+                        "read_status", "read_reason", "portal_level_conflict",
                         "portal_level_low", "portal_level_high"},
                 "record_id = ?", new String[]{id}, null, null, null)) {
             if (c.moveToFirst()) {
@@ -358,7 +361,10 @@ public final class LootDb extends SQLiteOpenHelper {
                         .append(nullToEmpty(getStringOrNull(c, "speed_command"))).append('|')
                         .append(nullToEmpty(getStringOrNull(c, "key_command"))).append('|')
                         .append(nullToEmpty(getStringOrNull(c, "speed_command_status"))).append('|')
-                        .append(nullToEmpty(getStringOrNull(c, "key_command_status"))).append('x');
+                        .append(nullToEmpty(getStringOrNull(c, "key_command_status"))).append('|')
+                        .append(nullToEmpty(getStringOrNull(c, "read_status"))).append('|')
+                        .append(nullToEmpty(getStringOrNull(c, "read_reason"))).append('|')
+                        .append(getIntOrMinus1(c, "portal_level_conflict") == 1 ? 1 : 0).append('x');
             }
         }
         return sb.toString();

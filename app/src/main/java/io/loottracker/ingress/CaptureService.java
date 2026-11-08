@@ -1432,16 +1432,18 @@ public class CaptureService extends Service {
                         regionPixels, regionWidth, regionHeight, 0.0, 0.0, 1.0, 1.0);
                 // 颜色是主判据（门界面的大号数字按等级染色，见 ADR-029）；
                 // OCR 数字只做交叉验证：两者都读到且不一致时记一条事件，仍以颜色为准。
+                // ADR-046：颜色与 OCR 都读到却不一致 -> 标记 conflict（导出 portal_level_conflict=true）
                 int level = colorLevel > 0 ? colorLevel : ocrLevel;
+                final boolean conflict = colorLevel > 0 && ocrLevel > 0 && colorLevel != ocrLevel;
                 if (level > 0) {
-                    hackContext.addPortalLevel(System.currentTimeMillis(), level);
+                    hackContext.addPortalLevel(System.currentTimeMillis(), level, conflict);
                     saveHackContext();
                     appendEvent("portal level=" + level
                             + " color=" + colorLevel + " ocr=" + ocrLevel
-                            + (colorLevel > 0 && ocrLevel > 0 && colorLevel != ocrLevel ? " CONFLICT" : ""));
+                            + (conflict ? " CONFLICT" : ""));
                 }
-            }
 
+            }
             @Override
             public void onError(Throwable t) {
                 // 下一拍再试

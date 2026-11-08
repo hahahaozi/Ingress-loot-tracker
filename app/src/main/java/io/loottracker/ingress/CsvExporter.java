@@ -115,17 +115,19 @@ public final class CsvExporter {
         if (records != null) {
             for (HackRecord r : records) {
                 boolean wroteAny = false;
+                int slot = 0;
                 for (PanelParser.Item it : r.baseItems) {
-                    appendRow(sb, itemRow(r, "portal", it));
+                    appendRow(sb, itemRow(r, "portal", it, slot++));
                     wroteAny = true;
                 }
+                slot = 0;
                 for (PanelParser.Item it : r.bonusItems) {
-                    appendRow(sb, itemRow(r, "bonus", it));
+                    appendRow(sb, itemRow(r, "bonus", it, slot++));
                     wroteAny = true;
                 }
                 if (!wroteAny) {
                     // 没有物品的记录也要占一行：记录级列有值，物品列留空
-                    appendRow(sb, itemRow(r, NA, null));
+                    appendRow(sb, itemRow(r, NA, null, -1));
                 }
             }
         }
@@ -133,7 +135,7 @@ public final class CsvExporter {
     }
 
     /** 组装一行（52 列，顺序与 {@link #HEADER} 一一对应）。 */
-    private static String[] itemRow(HackRecord r, String panel, PanelParser.Item it) {
+    private static String[] itemRow(HackRecord r, String panel, PanelParser.Item it, int slot) {
         int offsetMin = r.utcOffsetMinutes != 0 ? r.utcOffsetMinutes : offsetMinutes(r.startedAtMs);
         long bucketStart = hourBucketStart(r.startedAtMs, offsetMin);
         long bucketEnd = bucketStart + 3_600_000L;
@@ -152,14 +154,14 @@ public final class CsvExporter {
         f[i++] = String.valueOf(r.sessionIndex);
         f[i++] = String.valueOf(r.orderInSession);
         f[i++] = emptyIfBlank(r.readStatus);
-        f[i++] = NA;                                   // read_reason：只有 notRead 才有值，Android 目前不用
+        f[i++] = emptyIfBlank(r.readReason);        // read_reason（notRead 时才有值）
         f[i++] = emptyIfBlank(r.association);
-        f[i++] = NA;                                   // observed_panels_read_in_full：未统计
+        f[i++] = String.valueOf(r.baseCount() > 0 && r.bonusCount() > 0);   // observed_panels_read_in_full
         f[i++] = String.valueOf(r.baseCount() > 0 && r.bonusCount() > 0);
         f[i++] = panel;
-        f[i++] = NA;                                   // panel_partial：未统计
+        f[i++] = String.valueOf((r.baseCount() > 0) != (r.bonusCount() > 0)); // panel_partial（只读到一面）
         f[i++] = NA;                                   // panel_effects：未读（ITO EN 效果行）
-        f[i++] = NA;                                   // slot：iOS 是「行×2+列」，我们只有文本行序，留空
+        f[i++] = it == null ? NA : String.valueOf(slot);   // slot
         f[i++] = it == null ? NA : safeText(ItemCatalog.canonical(it.name));
         f[i++] = it == null || it.level.isEmpty() ? NA : it.level.substring(1);
         f[i++] = it == null ? NA : (it.level.isEmpty() ? "notApplicable" : "known");

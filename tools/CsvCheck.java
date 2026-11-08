@@ -120,10 +120,13 @@ public final class CsvCheck {
         check("record_id 以 h 开头且 33 字符",
                 field(r1, "record_id").startsWith("h") && field(r1, "record_id").length() == 33,
                 field(r1, "record_id"));
-        check("Android 没有的列留空（rarity / slot / multiplied）",
-                field(r1, "rarity").isEmpty() && field(r1, "slot").isEmpty()
-                        && field(r1, "multiplied").isEmpty(),
-                "rarity='" + field(r1, "rarity") + "' slot='" + field(r1, "slot") + "'");
+        // slot 现在填了（按面板内行序，ADR-046）；rarity / multiplied 仍未识别
+        check("slot 已填（0 起）",
+                "0".equals(field(r1, "slot")) || "1".equals(field(r1, "slot")),
+                "slot=" + field(r1, "slot"));
+        check("Android 未识别的列仍留空（rarity / multiplied）",
+                field(r1, "rarity").isEmpty() && field(r1, "multiplied").isEmpty(),
+                "rarity=" + field(r1, "rarity") + " multiplied=" + field(r1, "multiplied"));
 
         // 第二条记录（BONUS 面板的两件）
         check("第 2 行 panel=bonus", field(lines[2], "panel").equals("bonus"), field(lines[2], "panel"));

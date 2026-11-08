@@ -267,6 +267,26 @@ public final class HackIngest {
                     r.speedCommandStatus = cmd.sawUnresolved ? "unresolved" : "noCommandObserved";
                 }
             }
+            // 面板完整度 + 门等级冲突（ADR-046，按示范工程 GEAR_EXPORT_FORMAT 的语义）：
+            //   read_status: read | notRead；notRead 时 read_reason 说明原因
+            r.portalLevelConflict = ctx.portalLevelConflictFor(r.startedAtMs);
+            boolean hasBase = r.baseCount() > 0;
+            boolean hasBonus = r.bonusCount() > 0;
+            if (r.failed) {
+                r.readStatus = "notRead";
+                r.readReason = "captureStopped";
+            } else if (!hasBase && !hasBonus) {
+                r.readStatus = "notRead";
+                r.readReason = "waitTimeout";
+            } else {
+                r.readStatus = "read";
+                r.readReason = "";
+            }
+            // 只读到一面 -> 部分读取
+            if (r.readStatus.equals("read") && (hasBase != hasBonus)) {
+                r.readReason = "frameGap";
+            }
+
             // hack_glyph_count 以**提示屏**为准（ADR-045）：结果页那排符格爆光粘连数不准
             int slots = ctx.glyphSlotsFor(r.startedAtMs);
             if (slots > 0) {
@@ -324,7 +344,9 @@ public final class HackIngest {
             r.hackingBonusFinal = rp.hackingBonus;
             r.speedBonus = rp.speedBonus;
             r.speedBonusFinal = rp.speedBonus;
+            // 画符失败 -> 面板没弹出来，属于「等超时也没等到面板」
             r.readStatus = "notRead";
+            r.readReason = "waitTimeout";
             r.association = "unassociated";
             int slots = ctx.glyphSlotsFor(rp.tsMs);
             if (slots > 0) {

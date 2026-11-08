@@ -37,6 +37,8 @@ public final class HackContext {
     public static final class PortalLevel {
         public long tsMs;
         public int level;
+        /** 颜色判据与 OCR 数字都读到、但不一致（ADR-046）。 */
+        public boolean conflict;
 
         public PortalLevel() {
         }
@@ -85,6 +87,19 @@ public final class HackContext {
         trim(glyphSlots);
     }
 
+    /** 取「这次 hack 的门等级」对应的冲突标记；没有读数返回 false。 */
+    public boolean portalLevelConflictFor(long hackStartMs) {
+        PortalLevel best = null;
+        for (PortalLevel p : portalLevels) {
+            if (p.tsMs <= hackStartMs && hackStartMs - p.tsMs <= PORTAL_LEVEL_MAX_AGE_MS) {
+                if (best == null || p.tsMs > best.tsMs) {
+                    best = p;
+                }
+            }
+        }
+        return best != null && best.conflict;
+    }
+
     /** 取 hack 开始前最近一次的提示屏符格数；没有返回 -1。 */
     public int glyphSlotsFor(long hackStartMs) {
         int best = -1;
@@ -99,10 +114,16 @@ public final class HackContext {
     }
 
     public void addPortalLevel(long tsMs, int level) {
+        addPortalLevel(tsMs, level, false);
+    }
+
+    public void addPortalLevel(long tsMs, int level, boolean conflict) {
         if (level <= 0) {
             return;
         }
-        portalLevels.add(new PortalLevel(tsMs, level));
+        PortalLevel p = new PortalLevel(tsMs, level);
+        p.conflict = conflict;
+        portalLevels.add(p);
         trim(portalLevels);
     }
 
@@ -186,7 +207,7 @@ public final class HackContext {
             if (i > 0) {
                 sb.append(',');
             }
-            sb.append("{\"ts\":").append(p.tsMs).append(",\"level\":").append(p.level).append('}');
+            sb.append("{\"ts\":").append(p.tsMs).append(",\"level\":").append(p.level).append(",\"conflict\":").append(p.conflict).append('}');
         }
         sb.append("],\"results\":[");
         for (int i = 0; i < results.size(); i++) {
@@ -223,7 +244,7 @@ public final class HackContext {
      * 连带 {@code CaptureService} 构造失败——App 完全起不来。见 ADR-031。</p>
      */
     private static final Pattern PORTAL_ENTRY =
-            compileOrNull("\\{\"ts\":(\\d+),\"level\":(\\d+)\\}");
+            compileOrNull("\\{\"ts\":(\\d+),\"level\":(\\d+)(?:,\"conflict\":(true|false))?\\}");
     private static final Pattern SLOT_ENTRY =
             compileOrNull("\\{\"ts\":(\\d+),\"count\":(\\d+)\\}");
     private static final Pattern RESULT_ENTRY = compileOrNull(
@@ -253,8 +274,10 @@ public final class HackContext {
         Matcher p = PORTAL_ENTRY == null ? null : PORTAL_ENTRY.matcher(json);
         while (p != null && p.find()) {
             try {
-                ctx.portalLevels.add(new PortalLevel(Long.parseLong(p.group(1)),
-                        Integer.parseInt(p.group(2))));
+                PortalLevel pl = new PortalLevel(Long.parseLong(p.group(1)),
+                        Integer.parseInt(p.group(2)));
+                pl.conflict = "true".equals(p.group(3));
+                ctx.portalLevels.add(pl);
             } catch (NumberFormatException ignored) {
                 // 跳过坏条目
             }
