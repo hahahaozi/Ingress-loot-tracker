@@ -10,6 +10,8 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- 悬浮窗特殊权限（需用户手动授权） -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <!-- 申请「电池不优化」：国产 ROM 会杀后台前台服务，采集静默失效（M5-1） -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
     <application
         android:allowBackup="false"
@@ -18,9 +20,9 @@
         android:supportsRtl="true"
         android:theme="@style/AppTheme">
 
-        <!-- M0 探针主界面：探针自检 + 授权入口 -->
+        <!-- M5 用户端主界面：开始采集 / 最近一次 hack / 今日汇总 / 入口 -->
         <activity
-            android:name=".ProbeActivity"
+            android:name=".HomeActivity"
             android:exported="true"
             android:launchMode="singleTop">
             <intent-filter>
@@ -28,6 +30,12 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- 探针/诊断页：M5 起不再是入口，藏在「连点标题 7 次」的开发者入口后面 -->
+        <activity
+            android:name=".ProbeActivity"
+            android:exported="false"
+            android:launchMode="singleTop" />
 
         <!-- M1 记录与统计界面：记录列表 + 长按标记无人机 + 统计视图 -->
         <activity
