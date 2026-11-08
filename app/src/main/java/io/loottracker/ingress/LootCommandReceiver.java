@@ -77,6 +77,9 @@ public final class LootCommandReceiver extends BroadcastReceiver {
                     case "ingest":
                         LootCommands.ingest(app, cb);
                         break;
+                    case "fg_check":
+                        LootCommands.fgCheck(app, cb);
+                        break;
                     case "backfill_rarity":
                         // M4-2：按固定稀有度目录回填历史记录（不覆盖已读出的值）
                         LootCommands.backfillRarity(app, cb);

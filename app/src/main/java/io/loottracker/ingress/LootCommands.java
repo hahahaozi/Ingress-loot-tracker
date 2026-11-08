@@ -222,6 +222,35 @@ public final class LootCommands {
     }
 
     /**
+     * M5-3 诊断：把「当前检测方式 / 是否就绪 / 当前前台包名 / 会不会暂停」打出来。
+     *
+     * <p>为什么需要它：暂停逻辑跑在采集循环里，没有采集就看不到；而「前台检测」本身
+     * 又只能靠日志判断对错。有了这条命令，可以先单独确认检测准不准，再去看整条链路。</p>
+     */
+    public static void fgCheck(Context context, Callback cb) {
+        try {
+            String mode = SettingsPrefs.gameDetectMode(context);
+            boolean ready = ForegroundWatcher.ready(context);
+            String fg = ForegroundWatcher.currentForeground(context);
+            String game = SettingsPrefs.gamePackage(context);
+            boolean wouldPause = fg != null && !fg.equals(game);
+            String msg = "fg_check: mode=" + mode + " ready=" + ready
+                    + " foreground=" + (fg == null ? "null" : fg)
+                    + " game=" + game
+                    + " wouldPause=" + wouldPause;
+            Log.i(TAG, msg);
+            if (cb != null) {
+                cb.onResult(msg);
+            }
+        } catch (Throwable t) {
+            Log.e(TAG, "fg_check failed", t);
+            if (cb != null) {
+                cb.onResult("fg_check 失败: " + t.getClass().getSimpleName());
+            }
+        }
+    }
+
+    /**
      * M4-2：按固定稀有度目录回填历史记录。
      *
      * <p>稀有度是物品类型的固有属性，所以老数据也能补；<b>红字倍率与 slot 补不了</b>——

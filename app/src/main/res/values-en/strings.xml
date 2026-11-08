@@ -5,4 +5,5 @@
     <string name="overlay_service_label">Overlay HUD</string>
     <string name="notif_channel_capture">Capture Probe</string>
     <string name="notif_channel_overlay">Overlay</string>
+    <string name="accessibility_desc">Only used to tell whether the game is in the foreground (no screen content is read)</string>
 </resources>

@@ -257,6 +257,19 @@ public final class HomeActivity extends Activity {
         // 投屏是「每次会话」授权，没有可以持久检查的状态
         addCheckRow(capturing, "投屏（每次重启手机后需要重新确认一次）", "去开启",
                 () -> CaptureLauncher.requestCapture(this));
+        // M5-3：游戏前台检测（不玩时暂停识别）
+        String detectMode = SettingsPrefs.gameDetectMode(this);
+        boolean detectReady = ForegroundWatcher.ready(this);
+        String detectLabel;
+        if (ForegroundWatcher.MODE_OFF.equals(detectMode)) {
+            detectLabel = "游戏前台检测（已关闭：采集常驻）";
+        } else if (ForegroundWatcher.MODE_ACCESSIBILITY.equals(detectMode)) {
+            detectLabel = "游戏前台检测（无障碍服务）";
+        } else {
+            detectLabel = "游戏前台检测（使用情况统计）";
+        }
+        addCheckRow(detectReady, detectLabel, "去设置",
+                () -> open(SettingsActivity.class, "设置"));
     }
 
     private void addCheckRow(boolean ok, String text, String action, Runnable onClick) {

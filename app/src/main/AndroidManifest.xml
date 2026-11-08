@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <!-- 实时抓屏：MediaProjection + 前台服务 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -12,6 +13,15 @@
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <!-- 申请「电池不优化」：国产 ROM 会杀后台前台服务，采集静默失效（M5-1） -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!--
+      M5-3 游戏前台检测（使用情况统计）。
+      坑：这个权限**必须声明**，否则应用根本不会出现在「设置 → 特殊权限 → 使用情况访问」列表里
+      （2026-11-08 真机实测：列表里找不到「掉落统计」，加声明后才出现）。
+      注意它属于 appop 类特殊权限，声明只是「有资格申请」，真正开启仍要用户手动点。
+    -->
+    <uses-permission
+        android:name="android.permission.PACKAGE_USAGE_STATS"
+        tools:ignore="ProtectedPermissions" />
 
     <application
         android:allowBackup="false"
@@ -90,6 +100,20 @@
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="overlay_hud" />
+        </service>
+
+        <!-- M5-3（可选后端）：只判断游戏是否在前台，不读屏幕内容、不注入手势 -->
+        <service
+            android:name=".AccessibilityWatchService"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_watch" />
         </service>
 
     </application>

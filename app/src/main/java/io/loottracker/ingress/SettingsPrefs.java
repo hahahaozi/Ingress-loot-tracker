@@ -101,6 +101,47 @@ public final class SettingsPrefs {
         prefs(context).edit().putInt(KEY_RECORD_INTERVAL, clamp(ms, 100, 2000)).apply();
     }
 
+    /* ------------------------------------------------------------------
+       M5-3 游戏前台检测：决定「不在游戏里时要不要暂停分析」
+       ------------------------------------------------------------------ */
+
+    private static final String KEY_GAME_DETECT = "game_detect_mode";
+    private static final String KEY_GAME_PACKAGE = "game_package";
+
+    /** 默认检测方式：使用情况统计（权限提示温和、不需要常驻监听）。 */
+    public static final String DEFAULT_GAME_DETECT = ForegroundWatcher.MODE_USAGE;
+    /** 默认游戏包名（Ingress）。不同渠道可能不同，所以做成设置项。 */
+    public static final String DEFAULT_GAME_PACKAGE = "com.nianticproject.ingress";
+
+    /**
+     * 检测方式：{@link ForegroundWatcher#MODE_USAGE} / {@link ForegroundWatcher#MODE_ACCESSIBILITY}
+     * / {@link ForegroundWatcher#MODE_OFF}。
+     */
+    public static String gameDetectMode(Context context) {
+        String v = prefs(context).getString(KEY_GAME_DETECT, DEFAULT_GAME_DETECT);
+        if (ForegroundWatcher.MODE_ACCESSIBILITY.equals(v)
+                || ForegroundWatcher.MODE_OFF.equals(v)) {
+            return v;
+        }
+        return ForegroundWatcher.MODE_USAGE;
+    }
+
+    public static void setGameDetectMode(Context context, String mode) {
+        prefs(context).edit().putString(KEY_GAME_DETECT, mode).apply();
+    }
+
+    /** 要检测的游戏包名。 */
+    public static String gamePackage(Context context) {
+        String v = prefs(context).getString(KEY_GAME_PACKAGE, DEFAULT_GAME_PACKAGE);
+        return v == null || v.trim().isEmpty() ? DEFAULT_GAME_PACKAGE : v.trim();
+    }
+
+    public static void setGamePackage(Context context, String pkg) {
+        String v = pkg == null ? "" : pkg.trim();
+        prefs(context).edit().putString(KEY_GAME_PACKAGE,
+                v.isEmpty() ? DEFAULT_GAME_PACKAGE : v).apply();
+    }
+
     /** 符阵几何的持久化键（同一台设备上位置固定，重启后可直接复用）。 */
     private static final String KEY_GLYPH_LAYOUT = "glyph_layout";
 

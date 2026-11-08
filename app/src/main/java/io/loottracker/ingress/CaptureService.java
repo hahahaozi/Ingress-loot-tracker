@@ -326,6 +326,13 @@ public class CaptureService extends Service {
     private static final long RESULT_PROBE_INTERVAL_MS = 1500L;
     /** 待机状态的取帧间隔（毫秒）：只做符阵检测，省电省内存。 */
     private static final long IDLE_INTERVAL_MS = 1000L;
+    /** M5-3：游戏前台检测的查询间隔（3 s 足够——进游戏到能 hack 至少几秒）。 */
+    private static final long FOREGROUND_CHECK_MS = 3000L;
+    /** M5-3：暂停态下空取帧的间隔（只为把缓冲区读掉，不做任何分析）。 */
+    private static final long PAUSED_INTERVAL_MS = 2000L;
+    /** M5-3：游戏不在前台 → 暂停分析。 */
+    private volatile boolean gamePaused;
+    private long lastForegroundCheckMs;
 
     /** 以下计数只在抓屏线程上读写。 */
     private long lastProcessedFrameMs;
@@ -2330,6 +2337,41 @@ public class CaptureService extends Service {
 
     /* ===================== 帧处理 ===================== */
 
+    /**
+     * M5-3：更新「游戏是否在前台」。
+     *
+     * <p>三条防呆：</p>
+     * <ol>
+     *   <li>录制中或面板监视中**永不暂停**——那时用户肯定在游戏里，检测滞后不该吃掉帧；</li>
+     *   <li>检测不可用（没权限/服务没开/读不到）返回 null → 按「在游戏里」处理，
+     *       否则权限一撤采集就静默停摆；</li>
+     *   <li>状态翻转才记日志，避免每 3 s 刷一条。</li>
+     * </ol>
+     */
+    private void updateGamePaused(long nowMs) {
+        if (recording || stage != Stage.IDLE) {
+            gamePaused = false;
+            return;
+        }
+        String mode = SettingsPrefs.gameDetectMode(this);
+        if (ForegroundWatcher.MODE_OFF.equals(mode)) {
+            gamePaused = false;
+            return;
+        }
+        String fg = ForegroundWatcher.currentForeground(this);
+        if (fg == null) {
+            gamePaused = false;      // 读不到就照常采（宁可费电，不可静默失效）
+            return;
+        }
+        boolean inGame = fg.equals(SettingsPrefs.gamePackage(this));
+        boolean shouldPause = !inGame;
+        if (shouldPause != gamePaused) {
+            gamePaused = shouldPause;
+            appendEvent(inGame ? "game in foreground -> resume analysis"
+                    : "game left (" + fg + ") -> pause analysis");
+        }
+    }
+
     private void handleImage(ImageReader reader) {
         Image image = null;
         try {
@@ -2342,6 +2384,22 @@ public class CaptureService extends Service {
                 return;
             }
             long nowMs = SystemClock.elapsedRealtime();
+
+            // M5-3：游戏不在前台时**暂停分析**（不 OCR、不缓存、不存帧），只按 2 s 拍空取一帧
+            // 把缓冲区读掉。注意两种「不能暂停」：① 正在录制/面板监视（用户就在游戏里，
+            // 检测可能滞后）；② 检测不可用（返回 null）——否则权限被撤销后采集会静默停摆。
+            if (nowMs - lastForegroundCheckMs >= FOREGROUND_CHECK_MS) {
+                lastForegroundCheckMs = nowMs;
+                updateGamePaused(nowMs);
+            }
+            if (gamePaused) {
+                if (lastProcessedFrameMs != 0L && nowMs - lastProcessedFrameMs < PAUSED_INTERVAL_MS) {
+                    return;
+                }
+                lastProcessedFrameMs = nowMs;
+                return;   // finally 里 close，缓冲区不积压
+            }
+
             // 节流：空闲时 500 ms 一帧足够（省电），**录制时**按采集间隔走。
             // 早前固定 500 ms，导致把采集间隔改成 200 ms 也没用：实测仍只有 0.5 s/帧。
             long throttle;

@@ -138,6 +138,74 @@ public final class SettingsActivity extends Activity {
         });
         root.addView(restoreRoi, marginTop(8));
 
+        // ---- M5-3 游戏前台检测 ----
+        root.addView(section("游戏前台检测（省电）"));
+        TextView detectDesc = new TextView(this);
+        detectDesc.setText("不玩游戏时暂停识别，省电。当前：" + ForegroundWatcher.describeMode(this)
+                + (ForegroundWatcher.ready(this) ? "" : "（尚未就绪）"));
+        detectDesc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        detectDesc.setTextColor(Color.DKGRAY);
+        root.addView(detectDesc);
+
+        String[] labels = {
+                "使用情况统计（推荐）",
+                "无障碍服务（实时，需手动开启）",
+                "关闭（采集常驻）"
+        };
+        String[] modes = {
+                ForegroundWatcher.MODE_USAGE,
+                ForegroundWatcher.MODE_ACCESSIBILITY,
+                ForegroundWatcher.MODE_OFF
+        };
+        String currentMode = SettingsPrefs.gameDetectMode(this);
+        LinearLayout modeRow = new LinearLayout(this);
+        modeRow.setOrientation(LinearLayout.VERTICAL);
+        for (int i = 0; i < modes.length; i++) {
+            final String mode = modes[i];
+            Button b = new Button(this);
+            b.setText((mode.equals(currentMode) ? "● " : "○ ") + labels[i]);
+            b.setAllCaps(false);
+            b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+            b.setOnClickListener(v -> {
+                SettingsPrefs.setGameDetectMode(this, mode);
+                toast("已切换：" + ForegroundWatcher.describeMode(this));
+                recreate();
+            });
+            modeRow.addView(b);
+        }
+        root.addView(modeRow, marginTop(4));
+
+        Button grantDetect = new Button(this);
+        grantDetect.setText(currentMode.equals(ForegroundWatcher.MODE_ACCESSIBILITY)
+                ? "去开启无障碍服务" : "去开启「使用情况访问」权限");
+        grantDetect.setOnClickListener(v -> {
+            if (currentMode.equals(ForegroundWatcher.MODE_ACCESSIBILITY)) {
+                ForegroundWatcher.openAccessibilitySettings(this);
+            } else {
+                ForegroundWatcher.openUsageAccessSettings(this);
+            }
+        });
+        root.addView(grantDetect, marginTop(4));
+
+        TextView pkgLabel = new TextView(this);
+        pkgLabel.setText("游戏包名（不同渠道可能不同）");
+        pkgLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        pkgLabel.setTextColor(Color.DKGRAY);
+        pkgLabel.setPadding(0, dp(8), 0, 0);
+        root.addView(pkgLabel);
+        EditText pkgField = new EditText(this);
+        pkgField.setText(SettingsPrefs.gamePackage(this));
+        pkgField.setHint(SettingsPrefs.DEFAULT_GAME_PACKAGE);
+        pkgField.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        root.addView(pkgField);
+        Button savePkg = new Button(this);
+        savePkg.setText("保存包名");
+        savePkg.setOnClickListener(v -> {
+            SettingsPrefs.setGamePackage(this, pkgField.getText().toString());
+            toast("已保存：" + SettingsPrefs.gamePackage(this));
+        });
+        root.addView(savePkg);
+
         // ---- 维护 ----
         root.addView(section("数据维护"));
         Button purge = new Button(this);

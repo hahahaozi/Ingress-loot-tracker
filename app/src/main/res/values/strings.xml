@@ -5,4 +5,5 @@
     <string name="overlay_service_label">悬浮窗 HUD</string>
     <string name="notif_channel_capture">抓屏探针</string>
     <string name="notif_channel_overlay">悬浮窗</string>
+    <string name="accessibility_desc">只用来判断游戏是否在前台（不读取屏幕内容）</string>
 </resources>
