@@ -50,11 +50,35 @@ public final class PanelParser {
     }
 
     /** 一件掉落物品。 */
-    public static final class Item {        public final String level;    // "L4" 或 ""（无等级物品）
+    public static final class Item {
+        public final String level;    // "L4" 或 ""（无等级物品）
         public final String count;    // "x1"
         public final String name;     // 规范化后的名称
         public final String rawName;  // 纠错前的原始名称
         public final boolean corrected;
+        /**
+         * 稀有度（M4-2）：{@code common}/{@code rare}/{@code veryRare}/{@code unreadable}，
+         * 没有稀有度条时为 {@code null}（导出留空）。
+         */
+        public String rarity;
+        /** 稀有度来源：{@code fixed}（物品目录）/ {@code read}（面板像素）；无稀有度时为 null。 */
+        public String raritySource;
+        /**
+         * 红字倍率（M4-3）：{@code TRUE} 数量是红字、{@code FALSE} 白字、
+         * {@code null} 没读到（导出留空，**不是 false**）。
+         */
+        public Boolean multiplied;
+
+        /**
+         * 面板像素读出的稀有度（M4-2）：{@code common}/{@code rare}/{@code veryRare}；
+         * {@code null} = 没读（这时由 {@link RarityCatalog#resolve} 决定写 {@code unreadable}）。
+         */
+        public String readRarity;
+        /**
+         * 物品在面板上的位置（M4，规范定义 {@code 行×2+列}）：由数量文本框的包围盒推出；
+         * {@code null} = 没算出来（导出时退化成「面板内行序」）。
+         */
+        public Integer slot;
 
         Item(String level, String count, String name, String rawName, boolean corrected) {
             this.level = level;
@@ -73,9 +97,27 @@ public final class PanelParser {
             return new Item(level, count, name, name, false);
         }
 
+        /** 该物品行的身份键（跨帧合并、挂载像素读数时用）。 */
+        public String identity() {
+            return (level == null ? "" : level) + "|" + (count == null ? "" : count)
+                    + "|" + (name == null ? "" : name);
+        }
+
         @Override
         public String toString() {
-            return (level.isEmpty() ? "" : level + " ") + count + " " + name;
+            StringBuilder sb = new StringBuilder();
+            sb.append(level.isEmpty() ? "" : level).append(' ').append(count).append(' ').append(name);
+            if (rarity != null && !rarity.isEmpty()) {
+                sb.append(" [").append(rarity);
+                if (raritySource != null && !raritySource.isEmpty()) {
+                    sb.append('/').append(raritySource);
+                }
+                sb.append(']');
+            }
+            if (Boolean.TRUE.equals(multiplied)) {
+                sb.append(" [红字]");
+            }
+            return sb.toString();
         }
     }
 

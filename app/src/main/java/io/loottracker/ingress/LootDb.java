@@ -26,7 +26,14 @@ import java.util.List;
 public final class LootDb extends SQLiteOpenHelper {
 
     public static final String DB_NAME = "loot.db";
-    public static final int DB_VERSION = 3;
+    /**
+     * 库版本。
+     *
+     * <p>v3 → v4（M4）：**没有加列**（{@code rarity}/{@code rarity_source}/{@code multiplied}/
+     * {@code slot}/{@code panel_effects} 早在 v1 就按 iOS 命名建好了），
+     * 这次升级只为**把历史记录按稀有度目录回填一遍**。</p>
+     */
+    public static final int DB_VERSION = 4;
 
     /**
      * 写进 {@code source_app_version} 的版本号。
@@ -154,6 +161,51 @@ public final class LootDb extends SQLiteOpenHelper {
             addColumnIfMissing(db, "speed_command_status", "TEXT");
             addColumnIfMissing(db, "key_command_status", "TEXT");
         }
+        if (oldVersion < 4) {
+            // v4（M4）：不加列，只把历史记录的稀有度按**固定目录**回填一遍。
+            // 红字倍率与 slot 回填不了——它们要看采集那一刻的像素/包围盒，帧已清掉就没有了。
+            backfillFixedRarity(db);
+        }
+    }
+
+    /**
+     * 按固定稀有度目录回填历史记录（M4-2）。
+     *
+     * <p>这是「稀有度可入库后统计」的落地方式：稀有度是**物品类型的固有属性**，
+     * 所以老数据也能补。只补 {@code rarity} 还是空的那些行，不覆盖已读出的值。</p>
+     *
+     * @return 更新的行数
+     */
+    public int backfillRarity() {
+        return backfillFixedRarity(getWritableDatabase());
+    }
+
+    /** 固定目录回填（静态实现，升级与手动命令共用）。 */
+    public static int backfillFixedRarity(SQLiteDatabase db) {
+        int updated = 0;
+        for (String name : ItemCatalog.allCanonical()) {
+            String rarity = RarityCatalog.fixedRarity(name);
+            if (rarity.isEmpty()) {
+                continue;
+            }
+            ContentValues cv = new ContentValues();
+            cv.put("rarity", rarity);
+            cv.put("rarity_source", RarityCatalog.SOURCE_FIXED);
+            updated += db.update(TABLE_ITEM, cv,
+                    "item = ? AND (rarity IS NULL OR rarity = '')",
+                    new String[]{name});
+        }
+        // 多稀有度物品：名字不能决定稀有度，但「有稀有度条」这件事可以确定，
+        // 没读到值的记 unreadable（= 有读数尝试、没读出来），来源标 read。
+        for (String name : new String[]{"Portal Shield", "Heat Sink", "Multi-Hack",
+                "Link Amp", "Kinetic Capsule", "Capsule"}) {
+            ContentValues cv = new ContentValues();
+            cv.put("rarity", RarityCatalog.UNREADABLE);
+            cv.put("rarity_source", RarityCatalog.SOURCE_READ);
+            updated += db.update(TABLE_ITEM, cv,
+                    "item = ? AND (rarity IS NULL OR rarity = '')", new String[]{name});
+        }
+        return updated;
     }
 
     /** SQLite 不支持 ADD COLUMN IF NOT EXISTS，重复执行会抛异常，这里吞掉。 */
@@ -330,18 +382,42 @@ public final class LootDb extends SQLiteOpenHelper {
         }
         for (PanelParser.Item it : items) {
             sb.append(panel).append('|').append(levelToInt(it.level)).append('|')
-                    .append(countToInt(it.count)).append('|').append(it.name).append('\n');
+                    .append(countToInt(it.count)).append('|').append(it.name).append('|')
+                    // M4：稀有度/倍率/slot 也参与内容比较，否则「先入库、后补读数」会被当成没变化而跳过
+                    .append(resolvedRarity(it)).append('|').append(multipliedText(it)).append('|')
+                    .append(slotText(it)).append('\n');
         }
+    }
+
+    /** 解析后的最终稀有度（与 {@link #insertItems} 写库时同一套规则）。 */
+    private static String resolvedRarity(PanelParser.Item it) {
+        // 从库里读回来的记录已经带着解析结果，直接用（否则多稀有度物品会被重复判成 unreadable）
+        if (it.rarity != null && !it.rarity.isEmpty()) {
+            return it.rarity;
+        }
+        return RarityCatalog.resolve(ItemCatalog.canonical(it.name), it.readRarity)[0];
+    }
+
+    private static String multipliedText(PanelParser.Item it) {
+        return it.multiplied == null ? "" : (it.multiplied ? "1" : "0");
+    }
+
+    private static String slotText(PanelParser.Item it) {
+        return it.slot == null ? "" : String.valueOf(it.slot);
     }
 
     /** 库里已存的内容签名。 */
     private static String signatureOf(SQLiteDatabase db, String id) {
         StringBuilder sb = new StringBuilder(128);
-        try (Cursor c = db.query(TABLE_ITEM, new String[]{"panel", "level", "quantity", "item_raw"},
+        try (Cursor c = db.query(TABLE_ITEM,
+                new String[]{"panel", "level", "quantity", "item_raw", "rarity", "multiplied", "slot"},
                 "record_id = ?", new String[]{id}, null, null, "panel DESC, seq ASC")) {
             while (c.moveToNext()) {
                 sb.append(c.getString(0)).append('|').append(c.getInt(1)).append('|')
-                        .append(c.getInt(2)).append('|').append(c.getString(3)).append('\n');
+                        .append(c.getInt(2)).append('|').append(c.getString(3)).append('|')
+                        .append(nullToEmpty(getStringOrNull(c, "rarity"))).append('|')
+                        .append(signedIntText(c, "multiplied")).append('|')
+                        .append(signedIntText(c, "slot")).append('\n');
             }
         }
         // M3 元数据必须用**同样的格式**参与比较，否则库里那条永远对不上、每次都被判成「内容变了」
@@ -384,12 +460,22 @@ public final class LootDb extends SQLiteOpenHelper {
             ContentValues cv = new ContentValues();
             cv.put("record_id", recordId);
             cv.put("panel", panel);
-            cv.put("item", emptyToNull(ItemCatalog.canonical(it.name)));
+            String canonical = ItemCatalog.canonical(it.name);
+            cv.put("item", emptyToNull(canonical));
             cv.put("item_raw", it.name);
             int level = levelToInt(it.level);
             cv.put("level", level > 0 ? level : null);
             cv.put("level_state", level > 0 ? "known" : "notApplicable");
+            // M4-2 稀有度：固定目录（物品身份决定）优先，其次是面板像素读出来的值；
+            // 没有稀有度条的物品（带等级物品 / Portal Key / Media）两列都留空。
+            String[] rarity = RarityCatalog.resolve(canonical, it.readRarity);
+            cv.put("rarity", emptyToNull(rarity[0]));
+            cv.put("rarity_source", emptyToNull(rarity[1]));
             cv.put("quantity", countToInt(it.count));
+            // M4-3 红字倍率：**只**从像素来；没读到留 NULL（导出为空，绝不是 false）
+            cv.put("multiplied", it.multiplied == null ? null : (it.multiplied ? 1 : 0));
+            // M4 slot：规范定义「行×2+列」，由数量文本框的位置算出；没算出来留空
+            cv.put("slot", it.slot);
             cv.put("seq", seq++);
             db.insertOrThrow(TABLE_ITEM, null, cv);
         }
@@ -443,12 +529,14 @@ public final class LootDb extends SQLiteOpenHelper {
     public List<ItemTotal> itemTotals() {
         SQLiteDatabase db = getReadableDatabase();
         List<ItemTotal> out = new ArrayList<>();
-        String sql = "SELECT COALESCE(item, item_raw), level, SUM(COALESCE(quantity, 0)), COUNT(*) "
+        String sql = "SELECT COALESCE(item, item_raw), level, SUM(COALESCE(quantity, 0)), COUNT(*), "
+                + "MAX(rarity), SUM(CASE WHEN multiplied = 1 THEN 1 ELSE 0 END) "
                 + "FROM " + TABLE_ITEM + " GROUP BY COALESCE(item, item_raw), level "
                 + "ORDER BY SUM(COALESCE(quantity, 0)) DESC";
         try (Cursor c = db.rawQuery(sql, null)) {
             while (c.moveToNext()) {
-                out.add(new ItemTotal(c.getString(0), c.getInt(1), c.getInt(2), c.getInt(3)));
+                out.add(new ItemTotal(c.getString(0), c.getInt(1), c.getInt(2), c.getInt(3),
+                        c.getString(4), c.getInt(5)));
             }
         }
         return out;
@@ -464,6 +552,12 @@ public final class LootDb extends SQLiteOpenHelper {
     private static int getIntOrMinus1(Cursor c, String column) {
         int idx = c.getColumnIndex(column);
         return idx < 0 || c.isNull(idx) ? -1 : c.getInt(idx);
+    }
+
+    /** 整数列：NULL/缺失 → {@code ""}，否则十进制字符串（内容签名用）。 */
+    private static String signedIntText(Cursor c, String column) {
+        int v = getIntOrMinus1(c, column);
+        return v < 0 ? "" : String.valueOf(v);
     }
     private HackRecord readRecord(Cursor c) {
         HackRecord r = new HackRecord();
@@ -513,6 +607,16 @@ public final class LootDb extends SQLiteOpenHelper {
                         level > 0 ? "L" + level : "",
                         qty > 0 ? "x" + qty : "",
                         display, display, false);
+                // M4：把库里存的稀有度 / 红字倍率 / slot 读回来（CSV 导出与统计都走这条路）
+                String rarity = getStringOrNull(c, "rarity");
+                if (rarity != null && !rarity.isEmpty()) {
+                    it.rarity = rarity;
+                    it.raritySource = nullToEmpty(getStringOrNull(c, "rarity_source"));
+                }
+                int mult = getIntOrMinus1(c, "multiplied");
+                it.multiplied = mult < 0 ? null : mult != 0;
+                int slot = getIntOrMinus1(c, "slot");
+                it.slot = slot < 0 ? null : slot;
                 if (PANEL_BONUS.equals(panel)) {
                     r.bonusItems.add(it);
                 } else {
@@ -719,18 +823,108 @@ public final class LootDb extends SQLiteOpenHelper {
         public final int level;
         public final int quantity;
         public final int rows;
+        /** 该物品读到的稀有度（多种稀有度时取任意一个非空值，展示用）。 */
+        public final String rarity;
+        /** 其中红字（倍率）行数。 */
+        public final int redRows;
 
-        ItemTotal(String item, int level, int quantity, int rows) {
+        ItemTotal(String item, int level, int quantity, int rows, String rarity, int redRows) {
             this.item = item;
             this.level = level;
             this.quantity = quantity;
             this.rows = rows;
+            this.rarity = rarity;
+            this.redRows = redRows;
         }
 
         @Override
         public String toString() {
-            return item + (level > 0 ? " L" + level : "") + "  ×" + quantity;
+            StringBuilder sb = new StringBuilder();
+            sb.append(item);
+            if (level > 0) {
+                sb.append(" L").append(level);
+            }
+            if (rarity != null && !rarity.isEmpty()) {
+                sb.append("（").append(RarityCatalog.label(rarity)).append('）');
+            }
+            sb.append("  ×").append(quantity);
+            if (redRows > 0) {
+                sb.append("  其中红字 ").append(redRows).append(" 行");
+            }
+            return sb.toString();
         }
+    }
+
+    /** 一条按稀有度的统计（M4-2）。 */
+    public static final class RarityTotal {
+        public final String rarity;
+        public final int rows;
+        public final int quantity;
+
+        RarityTotal(String rarity, int rows, int quantity) {
+            this.rarity = rarity;
+            this.rows = rows;
+            this.quantity = quantity;
+        }
+
+        @Override
+        public String toString() {
+            return RarityCatalog.label(rarity) + "：" + quantity + " 个（" + rows + " 行）";
+        }
+    }
+
+    /** 红字倍率统计（M4-3）。 */
+    public static final class MultipliedTotal {
+        /** 有颜色读数的行数（分母：读数覆盖率）。 */
+        public final int known;
+        /** 红字行数。 */
+        public final int redRows;
+        /** 红字件的数量合计（把「倍率生效」的那些件数算出来）。 */
+        public final int redQuantity;
+        /** 读成白字的行数。 */
+        public final int whiteRows;
+
+        MultipliedTotal(int known, int redRows, int redQuantity, int whiteRows) {
+            this.known = known;
+            this.redRows = redRows;
+            this.redQuantity = redQuantity;
+            this.whiteRows = whiteRows;
+        }
+
+        @Override
+        public String toString() {
+            if (known == 0) {
+                return "还没有读到数量颜色（旧记录不参与，需要重新采集）";
+            }
+            return "红字 " + redRows + " 行 / " + redQuantity + " 个，白字 " + whiteRows
+                    + " 行（有读数 " + known + " 行）";
+        }
+    }
+
+    /** 按稀有度聚合（多稀有度物品读出不出的记为 unreadable，单独一行）。 */
+    public List<RarityTotal> rarityTotals() {
+        SQLiteDatabase db = getReadableDatabase();
+        List<RarityTotal> out = new ArrayList<>();
+        String sql = "SELECT COALESCE(NULLIF(rarity, ''), ''), COUNT(*), "
+                + "COALESCE(SUM(quantity), 0) FROM " + TABLE_ITEM
+                + " GROUP BY 1 ORDER BY SUM(quantity) DESC";
+        try (Cursor c = db.rawQuery(sql, null)) {
+            while (c.moveToNext()) {
+                out.add(new RarityTotal(c.getString(0), c.getInt(1), c.getInt(2)));
+            }
+        }
+        return out;
+    }
+
+    /** 红字倍率聚合。 */
+    public MultipliedTotal multipliedTotals() {
+        SQLiteDatabase db = getReadableDatabase();
+        int known = scalarInt(db, "SELECT COUNT(*) FROM " + TABLE_ITEM + " WHERE multiplied IS NOT NULL", null);
+        int redRows = scalarInt(db, "SELECT COUNT(*) FROM " + TABLE_ITEM + " WHERE multiplied = 1", null);
+        int redQty = scalarInt(db, "SELECT COALESCE(SUM(quantity), 0) FROM " + TABLE_ITEM
+                + " WHERE multiplied = 1", null);
+        int whiteRows = scalarInt(db, "SELECT COUNT(*) FROM " + TABLE_ITEM + " WHERE multiplied = 0", null);
+        return new MultipliedTotal(known, redRows, redQty, whiteRows);
     }
 
     private static boolean exists(SQLiteDatabase db, String recordId) {

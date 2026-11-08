@@ -25,11 +25,12 @@ import java.util.TimeZone;
  * </ul>
  *
  * <h3>Android 侧填不了、故意留空的列</h3>
- * {@code rarity} / {@code rarity_source} / {@code multiplied}（需要读稀有度条与红字）、
- * {@code hack_state} / {@code hack_glyph_count} / {@code hacking_bonus} / {@code speed_bonus}
- * （需要读结果页）、{@code portal_level_*}（需要读门等级）、{@code speed_command} / {@code key_command}
- * （需要读指令界面）、{@code portal_faction} / {@code player_faction} / {@code portal_alignment}
- * （需要读门的阵营色与玩家阵营设置）。
+ * {@code panel_effects}（需要读 ITO EN 效果行）、
+ * {@code capture_mode} / {@code game_language_source}（所有者决定不做）、
+ * {@code portal_faction} / {@code player_faction} / {@code portal_alignment}（阵营信息，所有者决定不做）。
+ *
+ * <p>M4 起已填：{@code rarity} / {@code rarity_source}（物品目录 + 面板稀有度条）、
+ * {@code multiplied}（数量红字）、{@code slot}（行×2+列）。</p>
  *
  * <p>本类**只依赖 JDK**，可以在 PC 上用 {@code tools/CsvCheck.java} 验证格式，不需要跑 Android。</p>
  */
@@ -161,14 +162,20 @@ public final class CsvExporter {
         f[i++] = panel;
         f[i++] = String.valueOf((r.baseCount() > 0) != (r.bonusCount() > 0)); // panel_partial（只读到一面）
         f[i++] = NA;                                   // panel_effects：未读（ITO EN 效果行）
-        f[i++] = it == null ? NA : String.valueOf(slot);   // slot
+        // slot：规范定义「行×2+列」，M4 起由数量文本框位置算出；算不出来时退化成面板内行序
+        f[i++] = it == null ? NA
+                : String.valueOf(it.slot != null && it.slot >= 0 ? it.slot : slot);
         f[i++] = it == null ? NA : safeText(ItemCatalog.canonical(it.name));
         f[i++] = it == null || it.level.isEmpty() ? NA : it.level.substring(1);
         f[i++] = it == null ? NA : (it.level.isEmpty() ? "notApplicable" : "known");
-        f[i++] = NA;                                   // rarity
-        f[i++] = NA;                                   // rarity_source
+        // M4-2 稀有度：固定目录优先，其次面板像素；没有稀有度条的物品留空
+        String[] rarity = it == null ? new String[]{"", ""} : rarityOf(it);
+        f[i++] = rarity[0];
+        f[i++] = rarity[1];
         f[i++] = it == null ? NA : String.valueOf(quantityOf(it));
-        f[i++] = NA;                                   // multiplied（红字倍率）
+        // M4-3 红字倍率：没读到留空（空白 = 未知，绝不是 false）
+        f[i++] = it == null || it.multiplied == null ? NA
+                : (it.multiplied ? "true" : "false");
             f[i++] = safeText(r.hackState);                // hack_state（M3-1）
             f[i++] = r.hackGlyphCount > 0 ? String.valueOf(r.hackGlyphCount) : NA;
             f[i++] = r.hackingBonus >= 0 ? String.valueOf(r.hackingBonus) : NA;
@@ -206,6 +213,18 @@ public final class CsvExporter {
         } catch (NumberFormatException e) {
             return 0;
         }
+    }
+
+    /**
+     * 稀有度两列（M4-2）。
+     *
+     * <p>优先用记录里**已经解析过**的值（从库里读回来的记录就是这种）；
+     * 否则按「固定目录 → 面板读色」重新解析一遍——这样老记录也能导出正确的固定稀有度。</p>
+     */
+    private static String[] rarityOf(PanelParser.Item it) {
+        String canonical = ItemCatalog.canonical(it.name);
+        String read = it.rarity != null && !it.rarity.isEmpty() ? it.rarity : it.readRarity;
+        return RarityCatalog.resolve(canonical, read);
     }
 
     /** RFC 4180 + CRLF。 */

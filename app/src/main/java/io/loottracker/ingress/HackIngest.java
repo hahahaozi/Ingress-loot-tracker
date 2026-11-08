@@ -41,13 +41,18 @@ public final class HackIngest {
         public int inserted;
         /** 内容变化而被替换的条数（规则改进后重跑时会出现）。 */
         public int updated;
+        /** M4：挂上像素读数（稀有度 / 红字倍率 / slot）的物品行数。 */
+        public int factsApplied;
+        /** M4：找到读数文件的帧数。 */
+        public int factsFiles;
 
         /** 一行摘要，写日志用。 */
         public String brief() {
             return "OCR " + ocrFiles + " 文件 / 可用帧 " + usableFrames
                     + " → 记录 " + records + "（成功 " + hacks + "、失败 " + failed
                     + "、无归属 " + drops + "），原始掉落 " + baseItems
-                    + " 件、画符奖励 " + bonusItems + " 件，入库 " + inserted + " 条（更新 " + updated + " 条）";
+                    + " 件、画符奖励 " + bonusItems + " 件，入库 " + inserted + " 条（更新 " + updated + " 条）"
+                    + "，像素读数 " + factsApplied + " 行/" + factsFiles + " 个文件";
         }
 
         /** 结构化输出，方便 adb pull 回来对账。 */
@@ -62,7 +67,9 @@ public final class HackIngest {
                     + "  \"baseItems\": " + baseItems + ",\n"
                     + "  \"bonusItems\": " + bonusItems + ",\n"
                     + "  \"inserted\": " + inserted + ",\n"
-                    + "  \"updated\": " + updated + "\n"
+                    + "  \"updated\": " + updated + ",\n"
+                    + "  \"factsApplied\": " + factsApplied + ",\n"
+                    + "  \"factsFiles\": " + factsFiles + "\n"
                     + "}\n";
         }
     }
@@ -95,6 +102,11 @@ public final class HackIngest {
         }
 
         List<HackFrame> frames = new ArrayList<>();
+        // M4：像素读数（稀有度条 / 数量红字 / slot）落在与 .ocr.txt 配套的 .facts.txt 里。
+        // 同一个 episode 的 base/bonus 两份文本共享一个 facts 文件，所以按文件名缓存，
+        // 避免同一份文件读两遍。
+        java.util.Map<String, java.util.Map<String, PanelFacts.Row>> factsCache =
+                new java.util.HashMap<>();
         // 结果页在真机只停 1~2 秒，实时探测容易踩空；但**帧已经录下来了**，
         // 而且这些帧的 ROI 文本就在这儿，顺手捡一遍即可（不需要额外 OCR）。
         // 见 ADR-038：这是"结果页太短"的兜底，不依赖探测时机。
@@ -124,6 +136,7 @@ public final class HackIngest {
                 if (sinceMs > 0 && frame.tsMs > 0 && frame.tsMs < sinceMs) {
                     continue;
                 }
+                attachFacts(frame, ocrDir, factsCache, s);
                 frames.add(frame);
             }
         }
@@ -170,6 +183,43 @@ public final class HackIngest {
         state.notifyChanged();
 
         return s;
+    }
+
+    /**
+     * 把一帧的像素读数挂到它的物品行上（M4）。
+     *
+     * <p>读数只在**采集那一刻**可取（那时才拿得到 ARGB 像素与 OCR 包围盒），
+     * 所以跟着文本一起落盘，入库时按「面板 + 等级 + 数量 + 名字」的同一身份认回来。</p>
+     */
+    private static void attachFacts(HackFrame frame, File ocrDir,
+                                    java.util.Map<String, java.util.Map<String, PanelFacts.Row>> cache,
+                                    Summary s) {
+        String factsName = PanelFacts.factsNameOf(frame.fileName);
+        if (factsName == null) {
+            return;
+        }
+        java.util.Map<String, PanelFacts.Row> facts = cache.get(factsName);
+        if (facts == null) {
+            File factsFile = new File(ocrDir, factsName);
+            facts = PanelFacts.load(factsFile);
+            cache.put(factsName, facts);
+            if (!facts.isEmpty()) {
+                s.factsFiles++;
+            }
+        }
+        if (facts.isEmpty()) {
+            return;
+        }
+        String panel;
+        if (frame.kind == HackFrame.Kind.BONUS) {
+            panel = LootDb.PANEL_BONUS;
+        } else if (frame.kind == HackFrame.Kind.BASE) {
+            panel = LootDb.PANEL_PORTAL;
+        } else {
+            // 面板类型随帧变化（同一张卡片被 ROI 切成不同标题），两种桶都试
+            panel = "";
+        }
+        s.factsApplied += PanelFacts.applyTo(frame.items, panel, facts);
     }
 
     /**

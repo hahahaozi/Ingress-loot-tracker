@@ -222,6 +222,14 @@ public class CaptureService extends Service {
     /** 本次 episode 累积的原始掉落 / 奖励文本。 */
     private String panelBaseText;
     private String panelBonusText;
+    /**
+     * 本次 episode 累积的**逐行像素读数**（M4：稀有度 / 红字倍率 / slot），键为身份键。
+     *
+     * <p>为什么要跨帧合并：同一个面板会连抓最多 3 帧，同一件物品可能只在其中 2 帧被读到。
+     * 合并规则是「两帧必须一致」——矛盾就置空（宁可不写，也不写错的）。</p>
+     */
+    private final java.util.Map<String, PanelFacts.Row> panelBaseFacts = new java.util.LinkedHashMap<>();
+    private final java.util.Map<String, PanelFacts.Row> panelBonusFacts = new java.util.LinkedHashMap<>();
     private final Object panelTextLock = new Object();
     /** 命令频道被误当符阵录下来时，丢弃这次录制（不跑 OCR/入库）。 */
     private boolean discardEpisode;
@@ -733,6 +741,8 @@ public class CaptureService extends Service {
             panelBaseText = null;
             panelBonusText = null;
             panelEpisodeTs = 0L;
+            panelBaseFacts.clear();
+            panelBonusFacts.clear();
         }
     }
 
@@ -968,20 +978,44 @@ public class CaptureService extends Service {
     private void recognizeRegions(final Bitmap source, final List<float[]> rects, final int index,
                                   final StringBuilder acc, final int linesSoFar, final long costSoFar,
                                   final ProbeOcr.Callback callback) {
+        recognizeRegions(source, rects, index, acc, linesSoFar, costSoFar,
+                new ArrayList<>(), true, callback);
+    }
+
+    /**
+     * 逐 ROI 识别，并**把行包围盒换算回整帧坐标**（M4）。
+     *
+     * <p>为什么要换算：稀有度条与数量红字都要在**同一帧**上取像素，而 OCR 是分区裁剪后识别的，
+     * ML Kit 给出的包围盒是子图坐标，直接拿去取整帧像素会错位。</p>
+     *
+     * @param accLines      行结果（已换算到整帧坐标）；不需要时传空表
+     * @param recycleSource 回调前是否回收源图。需要在回调里继续取像素时必须传 {@code false}，
+     *                      由回调自己负责回收（漏掉就是一张整帧大小的 Bitmap 一直挂着）
+     */
+    private void recognizeRegions(final Bitmap source, final List<float[]> rects, final int index,
+                                  final StringBuilder acc, final int linesSoFar, final long costSoFar,
+                                  final List<ProbeOcr.Line> accLines, final boolean recycleSource,
+                                  final ProbeOcr.Callback callback) {
         if (index >= rects.size()) {
-            safeRecycle(source);
-            callback.onDone(ProbeOcr.Result.combined(acc.toString(), linesSoFar, costSoFar));
+            if (recycleSource) {
+                safeRecycle(source);
+            }
+            callback.onDone(ProbeOcr.Result.combined(acc.toString(), linesSoFar, costSoFar, accLines));
             return;
         }
+        final float[] rect = rects.get(index);
         final Bitmap crop;
         try {
-            crop = cropOne(source, rects.get(index));
+            crop = cropOne(source, rect);
         } catch (Throwable t) {
             safeRecycle(source);
             callback.onError(t);
             return;
         }
         final boolean separate = crop != source;
+        // 裁剪原点：与 cropOne 的取整规则必须**逐字一致**，否则换算后的包围盒会差 1 px
+        final int ox = separate ? Math.max(0, Math.round(rect[0] * source.getWidth())) : 0;
+        final int oy = separate ? Math.max(0, Math.round(rect[1] * source.getHeight())) : 0;
         ProbeOcr.get().recognize(crop, 0, new ProbeOcr.Callback() {
             @Override
             public void onDone(ProbeOcr.Result r) {
@@ -992,8 +1026,11 @@ public class CaptureService extends Service {
                     acc.append('\n');
                 }
                 acc.append("[roi").append(index + 1).append("] ").append(r.text);
+                for (ProbeOcr.Line line : r.lineList) {
+                    accLines.add(line.offset(ox, oy));
+                }
                 recognizeRegions(source, rects, index + 1, acc,
-                        linesSoFar + r.lines, costSoFar + r.costMs, callback);
+                        linesSoFar + r.lines, costSoFar + r.costMs, accLines, recycleSource, callback);
             }
 
             @Override
@@ -1553,30 +1590,39 @@ public class CaptureService extends Service {
             appendEvent("panel watch: 没有 ROI（先校准）");
             return;
         }
-        recognizeRegions(bmp, rects, 0, new StringBuilder(), 0, 0L, new ProbeOcr.Callback() {
+        // M4：面板这一路要**保留源图**并在回调里取像素（稀有度条 / 数量红字），
+        // 所以 recycleSource=false，回收责任移进回调的 finally。
+        final List<ProbeOcr.Line> ocrLines = new ArrayList<>();
+        recognizeRegions(bmp, rects, 0, new StringBuilder(), 0, 0L, ocrLines, false,
+                new ProbeOcr.Callback() {
             @Override
             public void onDone(ProbeOcr.Result r) {
-                PanelParser.Result parsed = PanelParser.parse(r.text);
-                final String raw = r.text == null ? "" : r.text;
-                final boolean failish = raw.contains("失败") || raw.contains("故障")
-                        || raw.contains("冷却") || raw.contains("无法");
-                final boolean isPanel = PanelParser.looksLikePanel(raw, parsed) || failish;
-                appendEvent("panel probe type=" + parsed.type + " items=" + parsed.items.size()
-                        + " header=" + parsed.header + (isPanel ? " HIT" : ""));
-                if (isPanel) {
-                    panelHit(r.text);
-                } else if (panelHits > 0) {
-                    // 面板之间的空档是**正常现象**（原始掉落面板 → 奖励面板中间可能隔几秒）。
-                    // 早前这里是「下一次探测没命中就收工」，实测 11:46 那次只抓到 1 帧就结束，
-                    // 结果 0 条入库。改成「安静 PANEL_QUIET_FINISH_MS 才收工」。
-                    if (nowMs - lastPanelHitMs >= PANEL_QUIET_FINISH_MS) {
-                        finishPanelCapture();
+                try {
+                    PanelParser.Result parsed = PanelParser.parse(r.text);
+                    final String raw = r.text == null ? "" : r.text;
+                    final boolean failish = raw.contains("失败") || raw.contains("故障")
+                            || raw.contains("冷却") || raw.contains("无法");
+                    final boolean isPanel = PanelParser.looksLikePanel(raw, parsed) || failish;
+                    appendEvent("panel probe type=" + parsed.type + " items=" + parsed.items.size()
+                            + " header=" + parsed.header + (isPanel ? " HIT" : ""));
+                    if (isPanel) {
+                        panelHit(r.text, parsed, ocrLines, bmp);
+                    } else if (panelHits > 0) {
+                        // 面板之间的空档是**正常现象**（原始掉落面板 → 奖励面板中间可能隔几秒）。
+                        // 早前这里是「下一次探测没命中就收工」，实测 11:46 那次只抓到 1 帧就结束，
+                        // 结果 0 条入库。改成「安静 PANEL_QUIET_FINISH_MS 才收工」。
+                        if (nowMs - lastPanelHitMs >= PANEL_QUIET_FINISH_MS) {
+                            finishPanelCapture();
+                        }
                     }
+                } finally {
+                    safeRecycle(bmp);
                 }
             }
 
             @Override
             public void onError(Throwable t) {
+                safeRecycle(bmp);
                 appendEvent("panel probe error " + t);
             }
         });
@@ -1589,7 +1635,8 @@ public class CaptureService extends Service {
      * 保存与入库都排在**同一个 IO 线程**上，保证「先写完 txt 再入库」的顺序
      * （否则第 3 帧时入库可能先跑，读不到刚写的文件）。</p>
      */
-    private void panelHit(final String text) {
+    private void panelHit(final String text, final PanelParser.Result parsed,
+                          final List<ProbeOcr.Line> lines, final Bitmap frame) {
         panelHits++;
         lastPanelHitMs = SystemClock.elapsedRealtime();
         flushRing("panel-hit");
@@ -1597,8 +1644,9 @@ public class CaptureService extends Service {
         // 一个 hack 的所有面板帧最后合成**两个**文本文件（base / bonus）再入库：
         // 早前每帧写一个 txt，同一面板不同帧的物品集合不完全相同时会被归成多条记录
         // （实测 15:21:46 一次 hack 变成 4 条）。
-        PanelParser.Result parsed = PanelParser.parse(text);
         boolean bonus = parsed.type == PanelParser.PanelType.BONUS;
+        // M4：就在这一帧上把像素读数取出来（错过这一帧，像素就没了）
+        readRowFacts(parsed.items, lines, frame, bonus ? LootDb.PANEL_BONUS : LootDb.PANEL_PORTAL);
         synchronized (panelTextLock) {
             if (panelEpisodeTs == 0L) {
                 panelEpisodeTs = System.currentTimeMillis();
@@ -1627,6 +1675,284 @@ public class CaptureService extends Service {
         });
     }
 
+    // ------------------------------------------------------------------
+    // M4：逐行像素读数（稀有度条 / 数量红字 / slot）
+    // ------------------------------------------------------------------
+
+    /** 数量文本段：{@code x1} / {@code X2} / {@code ×3}。 */
+    private static final java.util.regex.Pattern P_COUNT_WORD =
+            java.util.regex.Pattern.compile("^x\\d+$");
+
+    /**
+     * 在**面板命中这一帧**上逐行读像素。
+     *
+     * <p>三件事：</p>
+     * <ol>
+     *   <li><b>红字倍率</b>：数量文本框（{@code x2} 那一段）里 85% 以上是红色 → 命中倍率；</li>
+     *   <li><b>稀有度</b>：只有「同一种物品有多种稀有度」的物品才读（见 {@link RarityCatalog}），
+     *       读取区域以数量文本框为锚点向左量（见 {@link GearColorReader#rarityMeterRect}）；</li>
+     *   <li><b>slot</b>：规范定义是「行×2+列」，用数量文本框的位置就能算出来。</li>
+     * </ol>
+     *
+     * <p>为什么都以「数量文本框」为锚点：它是这一行里位置最确定的元素
+     * （等级色、物品图标、名称长度都会变，数量永远紧跟在等级后面）。</p>
+     */
+    private void readRowFacts(java.util.List<PanelParser.Item> items,
+                              java.util.List<ProbeOcr.Line> lines, Bitmap frame, String panel) {
+        if (items == null || items.isEmpty() || lines == null || lines.isEmpty() || frame == null) {
+            return;
+        }
+        final int fw = frame.getWidth();
+        final int fh = frame.getHeight();
+        // 一帧里所有「数量文本段」按阅读顺序排队，供物品行认领（每个只能用一次）
+        final java.util.List<CountBox> boxes = collectCountBoxes(lines);
+        if (boxes.isEmpty()) {
+            // ML Kit 有时把等级和数量并成一段（{@code L4x2}），这时认不出数量文本框，
+            // 红字倍率与稀有度条都读不了——记一条事件，方便事后判断是不是 OCR 结构变了
+            if (!items.isEmpty()) {
+                appendEvent("panel facts: 没有独立数量文本框（items=" + items.size() + "）");
+            }
+            return;
+        }
+
+        // ---- 1) 逐行挂数量框 + 读色 ----
+        int read = 0;
+        for (PanelParser.Item it : items) {
+            CountBox box = claim(boxes, it);
+            if (box == null || box.box == null) {
+                continue;
+            }
+            PanelFacts.Row row = new PanelFacts.Row();
+            row.panel = panel;
+            row.level = it.level == null ? "" : it.level;
+            row.count = it.count == null ? "" : it.count;
+            row.name = it.name == null ? "" : it.name;
+
+            // ① 红字倍率：只框住数量文字（等级 L4/L5 自带红/粉色，框大了必然误判）
+            Shot q = shot(frame, box.box.left, box.box.top,
+                    box.box.width(), box.box.height());
+            if (q != null) {
+                row.multiplied = GearColorReader.readQuantityColor(q.pixels, q.w, q.h);
+            }
+
+            // ② 稀有度：只有多稀有度物品才有条可读
+            String canonical = ItemCatalog.canonical(it.name);
+            if (RarityCatalog.needsPixelRead(canonical)) {
+                int[] rect = GearColorReader.rarityMeterRect(fw, fh,
+                        box.box.left, box.box.centerY());
+                if (rect != null) {
+                    Shot m = shot(frame, rect[0], rect[1], rect[2], rect[3]);
+                    if (m != null) {
+                        row.readRarity = GearColorReader.readRarity(m.pixels, m.w, m.h);
+                    }
+                }
+            }
+
+            // ③ slot：列由左右半屏定，行由竖向聚类定（见 assignSlots）
+            row.slot = -1;      // 占位，稍后统一算
+            row.anchorX = box.box.centerX();
+            row.anchorY = box.box.centerY();
+            mergeFact(panel.equals(LootDb.PANEL_BONUS) ? panelBonusFacts : panelBaseFacts, row);
+            read++;
+        }
+
+        // ---- 2) slot：按 anchorY 聚类出行号，行×2+列 ----
+        assignSlots(panel.equals(LootDb.PANEL_BONUS) ? panelBonusFacts : panelBaseFacts, fw);
+
+        if (read > 0) {
+            appendEvent("panel facts " + panel + " rows=" + read
+                    + " multiplied=" + countTrue(panel.equals(LootDb.PANEL_BONUS)
+                    ? panelBonusFacts : panelBaseFacts)
+                    + " rarity=" + countRarity(panel.equals(LootDb.PANEL_BONUS)
+                    ? panelBonusFacts : panelBaseFacts));
+        }
+    }
+
+    /** 一个面板帧里收集到的「数量文本段」。 */
+    private static final class CountBox {
+        ProbeOcr.Line line;
+        ProbeOcr.Word word;
+        android.graphics.Rect box;
+        String digits;
+        boolean used;
+    }
+
+    private static java.util.List<CountBox> collectCountBoxes(java.util.List<ProbeOcr.Line> lines) {
+        java.util.List<CountBox> out = new java.util.ArrayList<>();
+        for (ProbeOcr.Line line : lines) {
+            if (line.words == null) {
+                continue;
+            }
+            for (ProbeOcr.Word w : line.words) {
+                if (w.box == null) {
+                    continue;
+                }
+                String norm = PanelParser.normalize(w.text);
+                // 去掉 OCR 常见的尾标点（{@code x1.} / {@code x2,}），否则匹配不上
+                norm = norm.replaceAll("[.,;:!?\\u3002\\uFF0C\\uFF1B\\uFF1A\\uFF01\\uFF1F]+$", "");
+                if (!P_COUNT_WORD.matcher(norm).matches()) {
+                    continue;
+                }
+                CountBox cb = new CountBox();
+                cb.line = line;
+                cb.word = w;
+                cb.box = w.box;
+                cb.digits = norm.substring(1);
+                out.add(cb);
+            }
+        }
+        return out;
+    }
+
+    /**
+     * 给一件物品认领它的数量文本段。
+     *
+     * <p>优先「同一行里还出现了这个物品的名字或等级」的那一段——一个面板里 {@code x1}
+     * 可能有好几个，靠名字/等级才认得准；都对不上时退回「按阅读顺序取第一个没用过的同名数量」。</p>
+     */
+    private static CountBox claim(java.util.List<CountBox> boxes, PanelParser.Item it) {
+        String digits = digitsOf(it.count);
+        if (digits.isEmpty()) {
+            return null;
+        }
+        String name = PanelParser.normalize(it.name == null ? "" : it.name);
+        String level = PanelParser.normalize(it.level == null ? "" : it.level);
+        CountBox fallback = null;
+        for (CountBox b : boxes) {
+            if (b.used || !digits.equals(b.digits)) {
+                continue;
+            }
+            String lineNorm = PanelParser.normalize(b.line.text == null ? "" : b.line.text);
+            boolean nameHit = !name.isEmpty() && lineNorm.contains(name);
+            boolean levelHit = !level.isEmpty() && lineNorm.contains(level);
+            if (nameHit || levelHit) {
+                b.used = true;
+                return b;
+            }
+            if (fallback == null) {
+                fallback = b;
+            }
+        }
+        if (fallback != null) {
+            fallback.used = true;
+        }
+        return fallback;
+    }
+
+    private static String digitsOf(String count) {
+        if (count == null || count.length() < 2) {
+            return "";
+        }
+        return PanelParser.normalize(count).substring(1);
+    }
+
+    /** 两帧读数必须一致；矛盾就置空（宁可不写，也不写错的）。 */
+    private static void mergeFact(java.util.Map<String, PanelFacts.Row> target, PanelFacts.Row row) {
+        PanelFacts.Row prev = target.get(row.key());
+        if (prev == null) {
+            target.put(row.key(), row);
+            return;
+        }
+        if (row.multiplied != null) {
+            if (prev.multiplied == null) {
+                if (!prev.multipliedConflict) {
+                    prev.multiplied = row.multiplied;
+                }
+            } else if (!prev.multiplied.equals(row.multiplied)) {
+                prev.multiplied = null;
+                prev.multipliedConflict = true;
+            }
+        }
+        if (row.readRarity != null && !row.readRarity.isEmpty()) {
+            if (prev.readRarity == null || prev.readRarity.isEmpty()) {
+                if (!prev.rarityConflict) {
+                    prev.readRarity = row.readRarity;
+                }
+            } else if (!prev.readRarity.equals(row.readRarity)) {
+                prev.readRarity = null;
+                prev.rarityConflict = true;
+            }
+        }
+        // slot 只取第一次算出来的（同一面板不会变）
+        if (prev.slot == null || prev.slot < 0) {
+            prev.slot = row.slot;
+        }
+    }
+
+    /**
+     * 把一批读数按竖向位置聚类成行，再按「行×2+列」写 slot。
+     *
+     * <p>规范里 slot 就是面板上的网格位置；两列布局下同一行的两件物品 y 几乎相同、
+     * 不同行相差一个行高，所以按 y 聚类就够了。</p>
+     */
+    private static void assignSlots(java.util.Map<String, PanelFacts.Row> facts, int frameW) {
+        if (facts.isEmpty()) {
+            return;
+        }
+        java.util.List<PanelFacts.Row> rows = new java.util.ArrayList<>(facts.values());
+        rows.sort((a, b) -> Float.compare(a.anchorY, b.anchorY));
+        int slotRows = 0;
+        float lastY = Float.NaN;
+        for (PanelFacts.Row r : rows) {
+            if (Float.isNaN(lastY) || Math.abs(r.anchorY - lastY) > 24f) {
+                slotRows++;
+                lastY = r.anchorY;
+            }
+            int column = r.anchorX < frameW / 2f ? 0 : 1;
+            r.slot = (slotRows - 1) * 2 + column;
+        }
+    }
+
+    private static int countTrue(java.util.Map<String, PanelFacts.Row> facts) {
+        int n = 0;
+        for (PanelFacts.Row r : facts.values()) {
+            if (Boolean.TRUE.equals(r.multiplied)) {
+                n++;
+            }
+        }
+        return n;
+    }
+
+    private static int countRarity(java.util.Map<String, PanelFacts.Row> facts) {
+        int n = 0;
+        for (PanelFacts.Row r : facts.values()) {
+            if (r.readRarity != null && !r.readRarity.isEmpty()) {
+                n++;
+            }
+        }
+        return n;
+    }
+
+    /** 从整帧取一小块像素（只分配这一块的 int[]，绝不整帧 getPixels）。 */
+    private static final class Shot {
+        int[] pixels;
+        int w;
+        int h;
+    }
+
+    private static Shot shot(Bitmap bmp, int left, int top, int w, int h) {
+        if (bmp == null || bmp.isRecycled()) {
+            return null;
+        }
+        int l = Math.max(0, left);
+        int t = Math.max(0, top);
+        int ww = Math.min(w, bmp.getWidth() - l);
+        int hh = Math.min(h, bmp.getHeight() - t);
+        if (ww <= 0 || hh <= 0) {
+            return null;
+        }
+        Shot s = new Shot();
+        s.w = ww;
+        s.h = hh;
+        s.pixels = new int[ww * hh];
+        try {
+            bmp.getPixels(s.pixels, 0, ww, l, t, ww, hh);
+        } catch (Throwable e) {
+            return null;
+        }
+        return s;
+    }
+
     /** 面板消失（不足 3 帧）：收尾入库。 */
     private void finishPanelCapture() {
         if (panelHits == 0) {
@@ -1650,6 +1976,7 @@ public class CaptureService extends Service {
         String base;
         String bonus;
         long ts;
+        java.util.List<PanelFacts.Row> facts;
         synchronized (panelTextLock) {
             base = panelBaseText;
             bonus = panelBonusText;
@@ -1657,6 +1984,11 @@ public class CaptureService extends Service {
             panelBaseText = null;
             panelBonusText = null;
             panelEpisodeTs = 0L;
+            // M4：像素读数与文本一起落盘（入库是事后从 .ocr.txt 重跑的，只放内存会丢）
+            facts = new java.util.ArrayList<>(panelBaseFacts.values());
+            facts.addAll(panelBonusFacts.values());
+            panelBaseFacts.clear();
+            panelBonusFacts.clear();
         }
         if (dir != null && ts > 0L) {
             java.text.SimpleDateFormat fmt =
@@ -1669,6 +2001,11 @@ public class CaptureService extends Service {
                 // 奖励面板要排在原始面板之后：文件名时间 +1 s（同一 hack 内，不影响归组）
                 writeEpisodeText(dir, "frame_" + fmt.format(new java.util.Date(ts + 1000L))
                         + "_e" + panelEpisode + "_bonus.roi.ocr.txt", bonus);
+            }
+            if (!facts.isEmpty()) {
+                PanelFacts.save(new File(dir, PanelFacts.fileName(ts, panelEpisode)),
+                        ts, panelEpisode, facts);
+                appendEvent("panel facts saved e" + panelEpisode + " rows=" + facts.size());
             }
             appendEvent("panel episode e" + panelEpisode + " base=" + (base != null)
                     + " bonus=" + (bonus != null));

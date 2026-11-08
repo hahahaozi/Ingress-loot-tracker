@@ -140,6 +140,23 @@ public final class LootActivity extends Activity {
             content.addView(body(sb.toString().trim()));
         }
 
+        // M4-2：按稀有度统计（固定目录 + 面板读写出来的稀有度条）
+        List<LootDb.RarityTotal> rarities = db.rarityTotals();
+        content.addView(section("按稀有度"));
+        if (rarities.isEmpty()) {
+            content.addView(body("（无）"));
+        } else {
+            StringBuilder sb = new StringBuilder();
+            for (LootDb.RarityTotal t : rarities) {
+                sb.append(t).append('\n');
+            }
+            content.addView(body(sb.toString().trim()));
+        }
+
+        // M4-3：红字倍率（数量被游戏印成红色的那些，通常是当天第一次 hack）
+        content.addView(section("红字倍率"));
+        content.addView(body(db.multipliedTotals().toString()));
+
         List<LootDb.PortalTotal> portals = db.portalTotals();
         content.addView(section("按传送门"));
         if (portals.isEmpty()) {

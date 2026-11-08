@@ -222,6 +222,30 @@ public final class LootCommands {
     }
 
     /**
+     * M4-2：按固定稀有度目录回填历史记录。
+     *
+     * <p>稀有度是物品类型的固有属性，所以老数据也能补；<b>红字倍率与 slot 补不了</b>——
+     * 它们要看采集那一刻的像素与包围盒，帧清掉之后就没有了。</p>
+     */
+    public static void backfillRarity(Context context, Callback cb) {
+        try {
+            int updated = LootDb.get(context).backfillRarity();
+            LootDb.MultipliedTotal mult = LootDb.get(context).multipliedTotals();
+            String msg = "backfill_rarity: 回填 " + updated + " 行；红字读数覆盖 "
+                    + mult.known + " 行";
+            if (cb != null) {
+                cb.onResult(msg);
+            }
+            Log.i(TAG, msg);
+        } catch (Throwable t) {
+            Log.e(TAG, "backfill_rarity failed", t);
+            if (cb != null) {
+                cb.onResult("backfill_rarity 失败: " + t.getClass().getSimpleName());
+            }
+        }
+    }
+
+    /**
      * 对指定帧跑「画符界面检测」，输出结果 JSON（不落库、不开录）。
      *
      * <p>用途：自动采集的判据要在真机帧上验证。采集需要用户授权 MediaProjection，

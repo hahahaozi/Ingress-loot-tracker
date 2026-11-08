@@ -91,4 +91,13 @@ public final class ItemCatalog {
     public static boolean isKnown(String displayName) {
         return !canonical(displayName).isEmpty();
     }
+
+    /** 词表里全部规范英文名（离线校验用：保证稀有度目录不漏项）。 */
+    public static String[] allCanonical() {
+        java.util.LinkedHashSet<String> set = new java.util.LinkedHashSet<>();
+        for (String[] p : PAIRS) {
+            set.add(p[0]);
+        }
+        return set.toArray(new String[0]);
+    }
 }

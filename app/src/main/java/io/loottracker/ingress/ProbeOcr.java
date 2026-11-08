@@ -28,16 +28,52 @@ public final class ProbeOcr {
 
     private static final String TAG = "M0_PROBE";
 
+    /** 一行里的一段文字（ML Kit 的 Element，通常是一个词/数字）。 */
+    public static final class Word {
+        public final String text;
+        public final Rect box;
+
+        Word(String text, Rect box) {
+            this.text = text;
+            this.box = box;
+        }
+
+        @Override
+        public String toString() {
+            return text;
+        }
+    }
+
     /** 单行识别结果（带包围盒，方便后续按 ROI 过滤）。 */
     public static final class Line {
         public final String text;
         public final Rect box;
         public final float confidence;
+        /**
+         * 行内各段文字（M4-3）：读「数量是不是红字」必须**只框住 {@code x2} 这段文字**，
+         * 因为同一行里的等级（L4 红、L5 粉）自带颜色，框大了就会把判据污染掉。
+         */
+        public final List<Word> words;
 
-        Line(String text, Rect box, float confidence) {
+        Line(String text, Rect box, float confidence, List<Word> words) {
             this.text = text;
             this.box = box;
             this.confidence = confidence;
+            this.words = words == null ? Collections.emptyList()
+                    : Collections.unmodifiableList(words);
+        }
+
+        /** 行包围盒整体平移（把 ROI 子图坐标换算回整帧坐标）。 */
+        Line offset(int dx, int dy) {
+            Rect b = box == null ? null : new Rect(box.left + dx, box.top + dy,
+                    box.right + dx, box.bottom + dy);
+            List<Word> shifted = new ArrayList<>(words.size());
+            for (Word w : words) {
+                Rect wb = w.box == null ? null : new Rect(w.box.left + dx, w.box.top + dy,
+                        w.box.right + dx, w.box.bottom + dy);
+                shifted.add(new Word(w.text, wb));
+            }
+            return new Line(text, b, confidence, shifted);
         }
     }
 
@@ -66,6 +102,16 @@ public final class ProbeOcr {
         /** 多区域 OCR 的合并结果（没有行包围盒，只有文本与统计）。 */
         public static Result combined(String text, int lines, long costMs) {
             return new Result(text, 0, new ArrayList<>(), costMs, lines);
+        }
+
+        /**
+         * 多区域 OCR 的合并结果**带行包围盒**。
+         *
+         * <p>包围盒已经是**整帧坐标**（各 ROI 的裁剪原点已加回去），
+         * 这样调用方可以直接在同一张整帧图上取像素（M4 的稀有度/红字读色就靠这个）。</p>
+         */
+        public static Result combined(String text, int lines, long costMs, List<Line> lineList) {
+            return new Result(text, 0, lineList, costMs, lines);
         }
 
         /** 单行摘要，写日志用。 */
@@ -141,7 +187,15 @@ public final class ProbeOcr {
                     continue;
                 }
                 Float conf = line.getConfidence();
-                out.add(new Line(s, line.getBoundingBox(), conf == null ? -1f : conf));
+                List<Word> words = new ArrayList<>();
+                for (Text.Element el : line.getElements()) {
+                    String es = el.getText();
+                    if (es == null || es.trim().isEmpty()) {
+                        continue;
+                    }
+                    words.add(new Word(es, el.getBoundingBox()));
+                }
+                out.add(new Line(s, line.getBoundingBox(), conf == null ? -1f : conf, words));
             }
         }
         return new Result(text.getText(), blocks, out, costMs);

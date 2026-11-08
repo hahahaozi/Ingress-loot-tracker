@@ -72,6 +72,17 @@ public final class CsvCheck {
         records.add(b);
         records.add(c);
 
+        // 4) M4：固定稀有度 + 红字倍率 + slot 都有的行
+        HackRecord d = new HackRecord();
+        d.kind = HackRecord.Kind.HACK;
+        d.portalName = "青蛙滑梯";
+        d.startedAtMs = 1793587100000L;
+        d.sessionIndex = 1;
+        d.orderInSession = 4;
+        d.utcOffsetMinutes = 480;
+        d.baseItems.add(itemM("", "x2", "埃癸斯盾", Boolean.TRUE, null, 3));
+        records.add(d);
+
         String csv = CsvExporter.toCsv(records);
 
         // ---- 校验 ----
@@ -81,9 +92,9 @@ public final class CsvCheck {
                 "lfOnly=" + csv.replace("\r\n", "").contains("\n"));
 
         String[] lines = csv.split("\r\n", -1);
-        // 表头 + a(1 原始 + 2 奖励 = 3 行) + b(失败, 1 行) + c(掉落, 1 行) = 6 行，
-        // 末尾 \r\n 让 split 多出一个空串 → 7
-        check("行数 = 表头 + 5 数据行", lines.length == 7 && lines[6].isEmpty(), "lines=" + lines.length);
+        // 表头 + a(1 原始 + 2 奖励 = 3 行) + b(失败, 1 行) + c(掉落, 1 行) + d(1 行) = 7 行，
+        // 末尾 \r\n 让 split 多出一个空串 → 8
+        check("行数 = 表头 + 6 数据行", lines.length == 8 && lines[7].isEmpty(), "lines=" + lines.length);
 
         String header = lines[0];
         check("表头首列是 format_version", header.startsWith("format_version,"), header.substring(0, 30));
@@ -92,7 +103,7 @@ public final class CsvCheck {
                         && header.contains(",quantity,") && header.endsWith(",portal_alignment"),
                 "len=" + header.length());
 
-        for (int i = 1; i < 6; i++) {
+        for (int i = 1; i < 7; i++) {
             String line = lines[i];
             int cols = countFields(line);
             check("第 " + i + " 行字段数 = 52", cols == 52, "cols=" + cols);
@@ -120,18 +131,27 @@ public final class CsvCheck {
         check("record_id 以 h 开头且 33 字符",
                 field(r1, "record_id").startsWith("h") && field(r1, "record_id").length() == 33,
                 field(r1, "record_id"));
-        // slot 现在填了（按面板内行序，ADR-046）；rarity / multiplied 仍未识别
+        // slot 现在填了（M4：行×2+列；没有 bbox 时退化成面板内行序）
         check("slot 已填（0 起）",
                 "0".equals(field(r1, "slot")) || "1".equals(field(r1, "slot")),
                 "slot=" + field(r1, "slot"));
-        check("Android 未识别的列仍留空（rarity / multiplied）",
-                field(r1, "rarity").isEmpty() && field(r1, "multiplied").isEmpty(),
-                "rarity=" + field(r1, "rarity") + " multiplied=" + field(r1, "multiplied"));
+        // 带等级物品没有稀有度条：rarity / rarity_source 必须留空（空白=不适用，而不是 false）
+        check("带等级物品 rarity 留空",
+                field(r1, "rarity").isEmpty() && field(r1, "rarity_source").isEmpty(),
+                "rarity=" + field(r1, "rarity") + " source=" + field(r1, "rarity_source"));
+        // 没读像素时 multiplied 必须**留空**（不能写成 false）
+        check("没读像素时 multiplied 留空", field(r1, "multiplied").isEmpty(),
+                "multiplied=" + field(r1, "multiplied"));
 
         // 第二条记录（BONUS 面板的两件）
         check("第 2 行 panel=bonus", field(lines[2], "panel").equals("bonus"), field(lines[2], "panel"));
         check("第 2 行 level_state=notApplicable",
                 field(lines[2], "level_state").equals("notApplicable"), field(lines[2], "level_state"));
+        // Portal Shield 是「多种稀有度」物品：名字定不了，没读像素 → unreadable / read
+        check("多稀有度物品未读 → rarity=unreadable / source=read",
+                "unreadable".equals(field(lines[2], "rarity"))
+                        && "read".equals(field(lines[2], "rarity_source")),
+                "rarity=" + field(lines[2], "rarity") + " source=" + field(lines[2], "rarity_source"));
         check("第 3 行 item=XMP Burster",
                 field(lines[3], "item").equals("XMP Burster"), field(lines[3], "item"));
 
@@ -154,6 +174,18 @@ public final class CsvCheck {
                 field(drop, "association").equals("noWaitingHack"), field(drop, "association"));
         check("掉落记录 record_id 以 d 开头", field(drop, "record_id").startsWith("d"),
                 field(drop, "record_id"));
+
+        // 第四条记录：M4 的固定稀有度 + 红字倍率 + slot
+        String m4 = lines[6];
+        check("Aegis Shield 固定稀有度 = veryRare / fixed",
+                "veryRare".equals(field(m4, "rarity")) && "fixed".equals(field(m4, "rarity_source")),
+                "rarity=" + field(m4, "rarity") + " source=" + field(m4, "rarity_source"));
+        check("红字倍率导出为 true", "true".equals(field(m4, "multiplied")),
+                "multiplied=" + field(m4, "multiplied"));
+        check("slot 用算出来的规范值（行×2+列 = 3）", "3".equals(field(m4, "slot")),
+                "slot=" + field(m4, "slot"));
+        check("Aegis Shield 的 level_state=notApplicable",
+                field(m4, "level_state").equals("notApplicable"), field(m4, "level_state"));
 
         // 表格安全：以 = 开头的文本要加单引号
         String dangerous = CsvExporter.escape("=SUM(A1)");
@@ -188,6 +220,16 @@ public final class CsvCheck {
 
     private static PanelParser.Item item(String level, String count, String name) {
         return PanelParser.Item.of(level, count, name);
+    }
+
+    /** M4：带像素读数的物品行（稀有度 / 红字倍率 / slot）。 */
+    private static PanelParser.Item itemM(String level, String count, String name,
+                                          Boolean multiplied, String readRarity, Integer slot) {
+        PanelParser.Item it = PanelParser.Item.of(level, count, name);
+        it.multiplied = multiplied;
+        it.readRarity = readRarity;
+        it.slot = slot;
+        return it;
     }
 
     private static void check(String name, boolean ok, String detail) {
