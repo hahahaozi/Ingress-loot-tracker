@@ -267,6 +267,20 @@ public class ProbeActivity extends Activity {
                 openLootActivity();
             }
         });
+
+        addButton(root, "统计图表 / Charts", new View.OnClickListener() {
+            @Override
+            public void onClick(View view) {
+                try {
+                    startActivity(new android.content.Intent(ProbeActivity.this,
+                            StatsActivity.class));
+                } catch (Throwable e) {
+                    android.widget.Toast.makeText(ProbeActivity.this,
+                            "打开统计图表失败：" + e.getMessage(),
+                            android.widget.Toast.LENGTH_LONG).show();
+                }
+            }
+        });
         addButton(root, "设置 / Settings", new View.OnClickListener() {
             @Override
             public void onClick(View view) {

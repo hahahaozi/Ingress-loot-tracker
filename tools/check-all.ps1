@@ -18,7 +18,8 @@ $pureJava = @(
     'GlyphGrid', 'GlyphDetector', 'GlyphTable', 'GlyphStrokeReader',
     'PanelParser', 'ItemCatalog', 'HackFrame', 'HackRecord', 'HackGrouper',
     'CsvExporter', 'AppInfo', 'ResultPageReader', 'HackContext', 'CommandVocab', 'CommandLog',
-    'RarityCatalog', 'GearColorReader', 'PanelFacts', 'GearCountBoxes'
+    'RarityCatalog', 'GearColorReader', 'PanelFacts', 'GearCountBoxes',
+    'StatsRange', 'ChartSeries'
 )
 $appSrc = $pureJava | ForEach-Object {
     Join-Path $root "app/src/main/java/io/loottracker/ingress/$_.java"
@@ -64,6 +65,7 @@ Run-Check '物品稀有度目录（M4-1）' 'RarityCheck' @()
 Run-Check '稀有度斜条 / 数量红字读色（M4-2、M4-3）' 'GearColorCheck' @()
 Run-Check '面板像素读数落盘 / 挂载（M4）' 'PanelFactsCheck' @()
 Run-Check '数量段定位（真实 OCR 形态，M4）' 'GearCountCheck' @()
+Run-Check '统计图表算数（M4.5）' 'ChartCheck' @()
 # 合成端到端：需要本地题库（不入库，没有就跳过）
 if (Test-Path 'captures/glyph-data/glyph_line.csv') {
     Run-Check '笔画识别合成端到端（142 个画符）' 'StrokeSynthCheck' @('captures/glyph-data', 'captures/synth-glyph')

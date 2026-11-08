@@ -35,6 +35,12 @@
             android:exported="false"
             android:label="@string/app_name" />
 
+        <!-- M4.5 统计可视化：趋势 / 物品排名 / 稀有度占比 / 门等级分布 -->
+        <activity
+            android:name=".StatsActivity"
+            android:exported="false"
+            android:label="@string/app_name" />
+
         <!-- M2 设置页：归组参数 / HUD 件数 / 保留天数 / ROI 维护 -->
         <activity
             android:name=".SettingsActivity"

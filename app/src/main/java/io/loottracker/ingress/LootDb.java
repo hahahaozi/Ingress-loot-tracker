@@ -873,6 +873,158 @@ public final class LootDb extends SQLiteOpenHelper {
         }
     }
 
+    /** 一天的点（M4.5 统计可视化）。 */
+    public static final class DayPoint {
+        /** 本地日期 {@code yyyy-MM-dd}。 */
+        public final String day;
+        public final int hacks;
+        public final int failed;
+        public final int quantity;
+        /** 红字（命中倍率）件的数量合计。 */
+        public final int redQty;
+        /** 当天画符成绩（速度奖励）的日均；没有数据时是 -1。 */
+        public final double avgSpeed;
+
+        DayPoint(String day, int hacks, int failed, int quantity, int redQty, double avgSpeed) {
+            this.day = day;
+            this.hacks = hacks;
+            this.failed = failed;
+            this.quantity = quantity;
+            this.redQty = redQty;
+            this.avgSpeed = avgSpeed;
+        }
+
+        @Override
+        public String toString() {
+            return day + "：hack " + hacks + " 次，" + quantity + " 件"
+                    + (redQty > 0 ? "（红字 " + redQty + "）" : "")
+                    + (avgSpeed >= 0 ? String.format(java.util.Locale.US, "，画符 %.0f%%", avgSpeed) : "");
+        }
+    }
+
+    /** 按门等级的统计。 */
+    public static final class LevelTotal {
+        /** 1–8；读到 0 表示门等级未知。 */
+        public final int level;
+        public final int hacks;
+        public final int quantity;
+
+        LevelTotal(int level, int hacks, int quantity) {
+            this.level = level;
+            this.hacks = hacks;
+            this.quantity = quantity;
+        }
+
+        @Override
+        public String toString() {
+            return "L" + level + "：" + hacks + " 次，" + quantity + " 件";
+        }
+    }
+
+    /**
+     * 按天聚合（M4.5）：**只返回有数据的天**，缺的日子由 {@link ChartSeries#filledDays} 补零。
+     *
+     * <p>两个查询而不是一个大 JOIN：物品表 JOIN 记录表会把记录行展开，
+     * {@code AVG(speed_bonus)} 会被「这件 hack 掉了几件物品」加权。
+     * 所以画符成绩单独从 {@code hack_record} 算。</p>
+     *
+     * @param sinceMs 起点；{@code <= 0} 表示不限
+     */
+    public List<DayPoint> dailySeries(long sinceMs) {
+        SQLiteDatabase db = getReadableDatabase();
+        java.util.LinkedHashMap<String, int[]> base = new java.util.LinkedHashMap<>();
+        String sql = "SELECT strftime('%Y-%m-%d', r.started_at_utc / 1000, 'unixepoch', 'localtime') AS day,"
+                + " COUNT(DISTINCT r.record_id),"
+                + " SUM(CASE WHEN r.failed = 1 THEN 1 ELSE 0 END),"
+                + " COALESCE(SUM(i.quantity), 0),"
+                + " COALESCE(SUM(CASE WHEN i.multiplied = 1 THEN COALESCE(i.quantity, 0) ELSE 0 END), 0)"
+                + " FROM " + TABLE_RECORD + " r LEFT JOIN " + TABLE_ITEM + " i"
+                + " ON i.record_id = r.record_id"
+                + (sinceMs > 0 ? " WHERE r.started_at_utc >= ?" : "")
+                + " GROUP BY day ORDER BY day";
+        try (Cursor c = db.rawQuery(sql, sinceMs > 0 ? new String[]{String.valueOf(sinceMs)} : null)) {
+            while (c.moveToNext()) {
+                base.put(c.getString(0), new int[]{c.getInt(1), c.getInt(2), c.getInt(3), c.getInt(4)});
+            }
+        }
+        java.util.LinkedHashMap<String, Double> speed = new java.util.LinkedHashMap<>();
+        String sql2 = "SELECT strftime('%Y-%m-%d', started_at_utc / 1000, 'unixepoch', 'localtime') AS day,"
+                + " AVG(speed_bonus) FROM " + TABLE_RECORD
+                + " WHERE speed_bonus IS NOT NULL AND failed = 0"
+                + (sinceMs > 0 ? " AND started_at_utc >= ?" : "")
+                + " GROUP BY day";
+        try (Cursor c = db.rawQuery(sql2, sinceMs > 0 ? new String[]{String.valueOf(sinceMs)} : null)) {
+            while (c.moveToNext()) {
+                speed.put(c.getString(0), c.getDouble(1));
+            }
+        }
+        List<DayPoint> out = new ArrayList<>();
+        for (java.util.Map.Entry<String, int[]> e : base.entrySet()) {
+            int[] v = e.getValue();
+            Double sp = speed.get(e.getKey());
+            out.add(new DayPoint(e.getKey(), v[0], v[1], v[2], v[3], sp == null ? -1 : sp));
+        }
+        return out;
+    }
+
+    /** 掉落最多的物品（M4.5）。复用 {@link ItemTotal}，按数量降序取前 {@code limit} 个。 */
+    public List<ItemTotal> topItems(long sinceMs, int limit) {
+        SQLiteDatabase db = getReadableDatabase();
+        List<ItemTotal> out = new ArrayList<>();
+        String sql = "SELECT COALESCE(i.item, i.item_raw), MAX(COALESCE(i.level, 0)),"
+                + " COALESCE(SUM(i.quantity), 0), COUNT(*), MAX(i.rarity),"
+                + " SUM(CASE WHEN i.multiplied = 1 THEN 1 ELSE 0 END)"
+                + " FROM " + TABLE_ITEM + " i JOIN " + TABLE_RECORD + " r ON r.record_id = i.record_id"
+                + (sinceMs > 0 ? " WHERE r.started_at_utc >= ?" : "")
+                + " GROUP BY 1 ORDER BY 3 DESC LIMIT ?";
+        String[] args = sinceMs > 0
+                ? new String[]{String.valueOf(sinceMs), String.valueOf(Math.max(1, limit))}
+                : new String[]{String.valueOf(Math.max(1, limit))};
+        try (Cursor c = db.rawQuery(sql, args)) {
+            while (c.moveToNext()) {
+                out.add(new ItemTotal(c.getString(0), c.getInt(1), c.getInt(2), c.getInt(3),
+                        c.getString(4), c.getInt(5)));
+            }
+        }
+        return out;
+    }
+
+    /** 按稀有度聚合（时间范围版）。 */
+    public List<RarityTotal> rarityTotals(long sinceMs) {
+        SQLiteDatabase db = getReadableDatabase();
+        List<RarityTotal> out = new ArrayList<>();
+        String sql = "SELECT COALESCE(NULLIF(i.rarity, ''), ''), COUNT(*),"
+                + " COALESCE(SUM(i.quantity), 0)"
+                + " FROM " + TABLE_ITEM + " i JOIN " + TABLE_RECORD + " r ON r.record_id = i.record_id"
+                + (sinceMs > 0 ? " WHERE r.started_at_utc >= ?" : "")
+                + " GROUP BY 1 ORDER BY 3 DESC";
+        try (Cursor c = db.rawQuery(sql, sinceMs > 0 ? new String[]{String.valueOf(sinceMs)} : null)) {
+            while (c.moveToNext()) {
+                out.add(new RarityTotal(c.getString(0), c.getInt(1), c.getInt(2)));
+            }
+        }
+        return out;
+    }
+
+    /** 按门等级聚合（时间范围版）。 */
+    public List<LevelTotal> levelTotals(long sinceMs) {
+        SQLiteDatabase db = getReadableDatabase();
+        List<LevelTotal> out = new ArrayList<>();
+        String sql = "SELECT COALESCE(r.portal_level_low, 0), COUNT(DISTINCT r.record_id),"
+                + " COALESCE(SUM(i.quantity), 0)"
+                + " FROM " + TABLE_RECORD + " r LEFT JOIN " + TABLE_ITEM + " i"
+                + " ON i.record_id = r.record_id"
+                + " WHERE r.portal_level_low IS NOT NULL"
+                + (sinceMs > 0 ? " AND r.started_at_utc >= ?" : "")
+                + " GROUP BY 1 ORDER BY 1";
+        try (Cursor c = db.rawQuery(sql, sinceMs > 0 ? new String[]{String.valueOf(sinceMs)} : null)) {
+            while (c.moveToNext()) {
+                out.add(new LevelTotal(c.getInt(0), c.getInt(1), c.getInt(2)));
+            }
+        }
+        return out;
+    }
+
     /** 红字倍率统计（M4-3）。 */
     public static final class MultipliedTotal {
         /** 有颜色读数的行数（分母：读数覆盖率）。 */

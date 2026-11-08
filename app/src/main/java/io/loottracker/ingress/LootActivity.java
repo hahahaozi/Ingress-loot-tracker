@@ -110,6 +110,18 @@ public final class LootActivity extends Activity {
         content.addView(settings, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+        Button charts = new Button(this);
+        charts.setText("统计图表");
+        charts.setOnClickListener(v -> {
+            try {
+                startActivity(new android.content.Intent(this, StatsActivity.class));
+            } catch (Throwable t) {
+                Toast.makeText(this, "打开统计图表失败：" + t.getMessage(), Toast.LENGTH_LONG).show();
+            }
+        });
+        content.addView(charts, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
         LootDb.Stats stats = db.stats();
         content.addView(section("总体"));
         content.addView(body(stats.summary()));
