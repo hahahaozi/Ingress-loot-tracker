@@ -178,22 +178,29 @@ public final class HackIngest {
      * <p>元数据文件在 probe 目录（{@code frames/ocr} 的上两级）；找不到就什么都不做。</p>
      */
     /**
-     * 取结果页并**标记为已用**：同一张结果页不能挂到两条记录上
-     * （实测 23:38 与 23:39 两次 hack 相隔 44 s，宽窗口下会共用同一条）。
+    /**
+     * 取结果页并标记为已用。
+     *
+     * <p>为什么不能"窗口内取最新"：结果页总是出现在**面板之前**（早 5~30 s），
+     * 而窗口往后还留了 120 s 的余量——那会把**下一次** hack 的结果页抢过来。
+     * 实测 13:22:57 那条抢了 13:24:19 的成绩、13:24:24 又抢了 13:23:44 的。
+     * 所以取「离本次 hack 开始时刻最近」的那一条，且最多允许晚 5 s。</p>
      */
     private static HackContext.ResultPage pickUnusedResult(HackContext ctx, long startMs,
                                                           long closedMs, long lookBackMs,
                                                           java.util.Set<Long> used) {
-        java.util.List<HackContext.ResultPage> pool = new java.util.ArrayList<>();
+        long from = startMs - Math.max(2_000L, lookBackMs);
+        long to = startMs + 5_000L;
+        HackContext.ResultPage best = null;
         for (HackContext.ResultPage rp : ctx.results) {
-            if (used.contains(rp.tsMs)) {
+            if (used.contains(rp.tsMs) || rp.tsMs < from || rp.tsMs > to) {
                 continue;
             }
-            pool.add(rp);
+            if (best == null
+                    || Math.abs(rp.tsMs - startMs) < Math.abs(best.tsMs - startMs)) {
+                best = rp;
+            }
         }
-        HackContext tiny = new HackContext();
-        tiny.results.addAll(pool);
-        HackContext.ResultPage best = tiny.resultFor(startMs, closedMs, lookBackMs);
         if (best != null) {
             used.add(best.tsMs);
         }
@@ -272,10 +279,9 @@ public final class HackIngest {
                 r.portalLevelConfidence = "1.0";
                 r.portalLevelSource = "portalScreen";
             }
-            // DROP 记录的时间基准是「面板出现」，结果页比它早 5~10 s，前视窗要放宽
-            long lookBack = 60_000L;   // 结果页总比面板早出现（实测早 7 s），一律放宽
+            // 结果页（画符成绩）：窗口放宽到 60 s —— 结果页总比面板早出现（实测早 7 s）
             HackContext.ResultPage rp = pickUnusedResult(ctx, r.startedAtMs, r.closedAtMs,
-                    lookBack, usedResultTs);
+                    60_000L, usedResultTs);
             if (rp != null) {
                 if (rp.state != null && !rp.state.isEmpty()) {
                     r.hackState = rp.state;
@@ -292,6 +298,54 @@ public final class HackIngest {
                     r.speedBonusFinal = rp.speedBonus;
                 }
             }
+        }
+
+        // 画符失败、又没弹掉落面板的 hack 也要留一条记录（所有者 2026-11-08 要求）。
+        // 判据：窗口里有一条**没人认领**的结果页，且 speed=0%（画符失败的定义）。
+        java.util.List<HackContext.ResultPage> orphans = new java.util.ArrayList<>();
+        for (HackContext.ResultPage rp : ctx.results) {
+            if (usedResultTs.contains(rp.tsMs)) {
+                continue;
+            }
+            if (rp.speedBonus != 0) {
+                continue;
+            }
+            orphans.add(rp);
+        }
+        for (HackContext.ResultPage rp : orphans) {
+            HackRecord r = new HackRecord();
+            r.kind = HackRecord.Kind.HACK;
+            r.portalName = "";
+            r.startedAtMs = rp.tsMs;
+            r.closedAtMs = rp.tsMs;
+            r.mode = PanelParser.HackMode.UNKNOWN;
+            r.hackState = rp.state == null ? "" : rp.state;
+            r.hackingBonus = rp.hackingBonus;
+            r.hackingBonusFinal = rp.hackingBonus;
+            r.speedBonus = rp.speedBonus;
+            r.speedBonusFinal = rp.speedBonus;
+            r.readStatus = "notRead";
+            r.association = "unassociated";
+            int slots = ctx.glyphSlotsFor(rp.tsMs);
+            if (slots > 0) {
+                r.hackGlyphCount = slots;
+            }
+            int lv = ctx.portalLevelFor(rp.tsMs);
+            if (lv > 0) {
+                r.portalLevelLow = lv;
+                r.portalLevelHigh = lv;
+                r.portalLevelConfidence = "1.0";
+            }
+            CommandLog.Resolution c2 = cmdLog.resolveAfter(0L, rp.tsMs, 60_000L);
+            if (c2.key != null) {
+                r.keyCommand = CommandVocab.keyCommand(c2.key.kind);
+                r.keyCommandStatus = r.keyCommand.isEmpty() ? "unresolved" : "confirmed";
+            }
+            if (c2.speed != null) {
+                r.speedCommand = CommandVocab.speedCommand(c2.speed.kind);
+                r.speedCommandStatus = r.speedCommand.isEmpty() ? "unresolved" : "confirmed";
+            }
+            records.add(r);
         }
     }
 }

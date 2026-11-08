@@ -1339,6 +1339,7 @@ public class CaptureService extends Service {
         CommandLog.append(commandsFile(), e);
         // 调试：把被经过的节点顺序也记下来，节点编号对不上时一眼能看出来
         appendEvent("command nodes visited=" + stroke.visited);
+        saveLatestFrame();   // 调试：留一张识别时刻的现场图（核对节点/边对不对）
         appendEvent("command " + kind.name() + " " + CommandVocab.describe(kind)
                 + " g=" + CommandVocab.nodesOf(kind) + " edges=" + stroke.edges);
         lastCommandRecordedMs = nowMs;
