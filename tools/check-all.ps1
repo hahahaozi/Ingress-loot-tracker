@@ -8,7 +8,14 @@ try { chcp 65001 | Out-Null } catch { }
 
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
-$env:JAVA_HOME = 'C:\SoftData\toolchains\jdk-17.0.2'
+# 本机 JDK 路径：环境变量优先，其次 scripts/local-env.ps1（不进版本库）
+$localEnv = Join-Path $root 'scripts/local-env.ps1'
+if (Test-Path $localEnv) { . $localEnv }
+if (-not $env:JAVA_HOME -and $LocalJdkHome) { $env:JAVA_HOME = $LocalJdkHome }
+if (-not $env:JAVA_HOME) {
+    Write-Host '需要 JDK 17：设 JAVA_HOME，或在 scripts/local-env.ps1 里填 $LocalJdkHome（模板 local-env.example.ps1）' -ForegroundColor Red
+    exit 1
+}
 $javac = "$env:JAVA_HOME\bin\javac.exe"
 $java = "$env:JAVA_HOME\bin\java.exe"
 $out = Join-Path $root 'build\tools'

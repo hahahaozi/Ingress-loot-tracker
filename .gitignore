@@ -23,3 +23,6 @@ probe-data/
 
 # 参考工程（只读，绝不提交）
 _ref/
+
+# 本机工具链路径（脚本会 dot-source；模板见 scripts/local-env.example.ps1）
+scripts/local-env.ps1

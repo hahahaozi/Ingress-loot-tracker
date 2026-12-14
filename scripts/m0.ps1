@@ -37,9 +37,13 @@ $ErrorActionPreference = 'Stop'
 
 # ---------------------------------------------------------------- 环境常量
 $RepoRoot   = Split-Path -Parent $PSScriptRoot
-$JdkHome    = 'C:\SoftData\toolchains\jdk-17.0.2'
-$AndroidSdk = 'C:\SoftData\toolchains\android-sdk'
-$GradleBin  = 'C:\SoftData\toolchains\gradle-8.13\bin\gradle.bat'
+
+# 本机工具链路径不写死在仓库里：优先环境变量，其次 scripts/local-env.ps1（模板见 local-env.example.ps1）
+$localEnv   = Join-Path $PSScriptRoot 'local-env.ps1'
+if (Test-Path $localEnv) { . $localEnv }
+$JdkHome    = if ($env:JAVA_HOME)    { $env:JAVA_HOME }    elseif ($LocalJdkHome)    { $LocalJdkHome }    else { '<未配置 JDK 17>' }
+$AndroidSdk = if ($env:ANDROID_HOME) { $env:ANDROID_HOME } elseif ($LocalAndroidSdk) { $LocalAndroidSdk } else { '<未配置 Android SDK>' }
+$GradleBin  = if ($LocalGradleBin)  { $LocalGradleBin }  else { '<未配置 gradle.bat>' }
 $ApkPath    = Join-Path $RepoRoot 'dist\m0-probe-debug.apk'
 $Package    = 'io.loottracker.ingress'
 $Activity   = "$Package/.ProbeActivity"
@@ -52,14 +56,14 @@ $env:ANDROID_SDK_ROOT = $AndroidSdk
 function Resolve-Adb {
     $candidates = @(
         (Join-Path $AndroidSdk 'platform-tools\adb.exe'),
-        'C:\SoftData\Oppo Connect\daemon\bin\adb.exe',
+        $LocalAdb,
         'adb'
     )
     foreach ($c in $candidates) {
         if ($c -eq 'adb') {
             $cmd = Get-Command adb -ErrorAction SilentlyContinue
             if ($cmd) { return $cmd.Source }
-        } elseif (Test-Path $c) { return $c }
+        } elseif ($c -and (Test-Path $c)) { return $c }
     }
     throw ' 找不到 adb：请先执行 sdkmanager --install platform-tools'
 }

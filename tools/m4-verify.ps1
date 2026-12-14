@@ -13,7 +13,7 @@
 
 param(
     [string]$Device = "4516e11f",
-    [string]$Adb = "C:\SoftData\toolchains\android-sdk\platform-tools\adb.exe",
+    [string]$Adb = "",
     [string]$Apk = "dist\m0-probe-debug.apk",
     [switch]$SkipInstall
 )
@@ -24,6 +24,15 @@ try { chcp 65001 | Out-Null } catch { }
 
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
+
+# adb 路径：参数 > 环境变量 > scripts/local-env.ps1 > PATH
+if (-not $Adb) {
+    $localEnv = Join-Path $root 'scripts/local-env.ps1'
+    if (Test-Path $localEnv) { . $localEnv }
+    $Adb = if ($env:ANDROID_HOME) { Join-Path $env:ANDROID_HOME 'platform-tools\adb.exe' }
+           elseif ($LocalAdb) { $LocalAdb }
+           else { 'adb' }
+}
 
 $appFiles = "/sdcard/Android/data/io.loottracker.ingress/files"
 $probe = "$appFiles/probe"

@@ -43,7 +43,11 @@ $root = Split-Path -Parent $PSScriptRoot
 $imgPath = if ([System.IO.Path]::IsPathRooted($Image)) { $Image } else { Join-Path $root $Image }
 if (-not (Test-Path $imgPath)) { throw "图片不存在：$imgPath" }
 
-$adb = 'C:\SoftData\toolchains\android-sdk\platform-tools\adb.exe'
+$localEnv = Join-Path $PSScriptRoot 'local-env.ps1'
+if (Test-Path $localEnv) { . $localEnv }
+$adb = if ($env:ANDROID_HOME) { Join-Path $env:ANDROID_HOME 'platform-tools\adb.exe' }
+       elseif ($LocalAdb) { $LocalAdb }
+       else { 'adb' }
 $pkg = 'io.loottracker.ingress'
 $devDir = "/sdcard/Android/data/$pkg/files/probe"
 $devFrames = "$devDir/frames"
